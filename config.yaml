@@ -71,15 +71,6 @@ fuentes:
   coneval_pobreza_2020_zip: https://www.coneval.org.mx/Medicion/Documents/Pobreza_municipal/2020/Concentrado_indicadores_de_pobreza_2020.zip
   # Las demás (CONAPO, CE 2024, PIBE, ILMM, EIC 2025, IMSS, DataTur, marginación) se localizan en el paso de descubrimiento.
 
-# Cifras publicadas usadas SOLO como contraste en validaciones (no como insumo):
-contrastes:
-  vacb_estatal_2023_mxn_mill: 1160674     # INEGI, CE 2024, comunicado 94/25 (Estado de México)
-  ue_estatal_2023: 749365                 # idem
-  pibe_corrientes_2024_mxn_mill: 3052583  # INEGI, PIBE 2024, reporte de resultados 69/25 (Estado de México)
-  pibe_real_var_2025_pct: 0.5             # INEGI, PIBE 2025 (preliminar, 7-dic-2026), según prensa. Verificado 2026-12-07 contra el
-                                          # tabulado oficial PIBE_2.xlsx (bloque variación real, fila 'México', col. X '2025P'): 0.5498 %.
-  fix_promedio_2024: 18.3263              # CEFP con datos de Banxico
-
 tolerancias:
   reproduccion_excel: 1.0e-6              # diferencia relativa máxima entre fórmula de Excel y recálculo en Python
   contraste_publicado_pct: 0.5            # % de diferencia aceptable contra cifras publicadas

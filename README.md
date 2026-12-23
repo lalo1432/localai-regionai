@@ -10,12 +10,13 @@ indicadores de la Encuesta Intercensal 2025. El color marca los datos que INEGI 
 
 Cada dato tiene su archivo crudo, URL, fecha y SHA256 (pestaña Fuentes) y su ubicación exacta (lineage).
 
-**Este repositorio no contiene tokens.** Cada quien pone los suyos en su computadora.
+**Este repositorio no contiene datos ni tokens.** Solo trae el código y la lista de municipios y entidades: cada cifra se
+descarga del sitio oficial al correr el script. Los tokens los pone cada quien en su computadora.
 
 ## 1. Instalar, una sola vez (Windows)
 
 1. En GitHub: **Code > Download ZIP**. Descomprímelo en una carpeta tuya, por ejemplo `Documentos\localai`. No hace falta
-   instalar git. Evita OneDrive si sincroniza mucho: la primera corrida baja unos 500 MB.
+   instalar git. Evita OneDrive si sincroniza mucho: la primera corrida baja unos 1.7 GB.
 2. Instala las librerías. En la carpeta donde está `actualizar.py`, escribe `cmd` en la barra de direcciones del
    Explorador, presiona Enter y corre:
    ```
@@ -40,7 +41,7 @@ Tienes tres formas:
   - Para cambiar la hora o borrar la tarea, edita `HORA` o `ACCION` al inicio del archivo y vuelve a correrlo.
   - Si TI bloquea el Programador de tareas, crea un flujo programado en **Power Automate Desktop** que ejecute `ACTUALIZAR.bat`.
 
-La primera corrida descarga todo y tarda varios minutos. Después, cada revisión toma menos de un minuto y **solo
+La primera corrida descarga todo (unos 1.7 GB, sobre todo los microdatos de la ENOE) y tarda varios minutos. Después, cada revisión toma menos de un minuto y **solo
 rearma los libros si alguna fuente publicó algo nuevo**.
 
 Para rearmar aunque no haya novedades, cambia `MODO = "forzar"` al inicio de `actualizar.py`, o ejecuta
@@ -53,7 +54,7 @@ Para rearmar aunque no haya novedades, cambia `MODO = "forzar"` al inicio de `ac
 | Banxico SIE (tipo de cambio, remesas) e INEGI BISE (ENOE) | Se vuelven a pedir por API y se compara la huella SHA256. Banxico devuelve las series en distinto orden en cada consulta, así que la comparación ignora el orden. |
 | INEGI PIBE y ETEF (exportaciones) | La URL es fija y se compara el SHA256 del archivo. |
 | SE, IED por entidad | Se lee la página de la SE y se toma el trimestre más reciente (`AAAA_nT_Flujos_EF_AC_*.xlsx`). |
-| ENOE (informalidad TIL1) | Se prueba si INEGI ya publicó el trimestre siguiente de microdatos. Para cada trimestre nuevo, la TIL1 se calcula con los microdatos; con el 3T 2026 da exactamente lo mismo que Infolaboral. |
+| ENOE (informalidad TIL1) | Se prueba si INEGI ya publicó el trimestre siguiente de microdatos. La TIL1 de cada trimestre se calcula con ellos, porque INEGI no ofrece descarga directa de la serie por entidad; da lo mismo que su tabulado interactivo (Infolaboral). |
 | ILMM, Compendio DataTur, Pobreza INEGI | Se prueba si ya existe el archivo del año siguiente. |
 | INEGI Rezago Social 2025 | La URL es fija y se compara el SHA256 del archivo. |
 | CONAPO, Censos Económicos 2024, EIC 2025, IMM 2020, CONEVAL 2020 | Son fijos. Su siguiente edición necesita una decisión metodológica, así que no se cambian solos. |
@@ -68,9 +69,8 @@ registra en `data/raw/MANIFEST.csv`. Además:
 `nacional.anios_regionai` y a `nacional.anios_local` en `config.yaml` y vuelve a correr. No se agrega solo porque cambia
 la estructura de los libros.
 
-**Notas.** La pestaña Notas y `explicacion_alertas_*.md` se escribieron a mano para las ediciones de diciembre de
-2026. Si cambia una edición, la pestaña Actualización lo marca en rojo: los números son los vigentes, pero esos textos
-hay que revisarlos antes de entregar.
+**Notas.** Las cifras de la pestaña Notas se calculan en cada corrida con los datos descargados. Los textos que las
+explican son generales y viven en `src/localai/build_nacional.py` y `explicacion_alertas_*.md`.
 
 ## 4. Data México
 

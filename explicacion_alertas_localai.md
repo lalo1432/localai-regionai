@@ -1,7 +1,7 @@
-_Escrito el 2026-12-07 y resumido para el repositorio. `run_nacional.py` inserta este archivo en cada corrida._
+_Explicaciones generales: se insertan en cada corrida. Las cifras vigentes están en la tabla de arriba y en la pestaña Notas._
 
 ### FALLA conocida: IMSS pospuesto
-Las 1,780 celdas vacías son la pestaña Empleo Salario (89 municipios × 10 años × 2 columnas). No se estimó nada.
+Las celdas vacías son la pestaña Empleo Salario (89 municipios × 10 años × 2 columnas). No se estimó nada.
 
 ### ALERTAS
 1. **Crecimiento real municipal = estatal.** Es consecuencia del método (PIBM = %VACB × PIBE, con %VACB fijo del Censo

@@ -12,16 +12,7 @@ output/
 data/processed/
 data/ediciones.json
 data/bitacora_actualizacion.csv
-data/raw/**
-!data/raw/*/
-!data/raw/MANIFEST.csv
-!data/raw/inegi/enoe_infolaboral_TIL1_ent_2005_2026.xlsx
-!data/raw/banxico/comunicado_remesas_2025_12.pdf
-!data/raw/banxico/comunicado_remesas_2026_09.pdf
-!data/raw/se/Informe_IED_Congreso_4T2025.pdf
-!data/raw/se/Informe_Congreso_2024_4T.pdf
-!data/raw/se/Informe_Congreso_2026_2T.pdf
-!data/raw/se/2026_3T_Datos_originales_y_actualizacion.xlsx
+data/raw/
 
 .venv/
 __pycache__/
