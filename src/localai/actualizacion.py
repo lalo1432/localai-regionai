@@ -79,6 +79,8 @@ def refrescar(avance=print, hilos: int = 6) -> tuple[list[dict], list[str]]:
     Devuelve (versiones nuevas, errores)."""
     from concurrent.futures import ThreadPoolExecutor
 
+    if not MANIFEST.exists():       # primera corrida: todavía no hay nada que comparar, todo se descarga al procesar
+        return [], []
     man = pd.read_csv(MANIFEST, dtype=str)
     man["base"] = man.archivo.map(base_name)
     usados = _usados()
@@ -178,6 +180,15 @@ def procesar_y_armar(avance=print) -> dict:
     return {"cuentas": cuentas, "errores": errores}
 
 
+def _quedo_incompleto() -> bool:
+    """True si en el último armado falló alguna fuente (por ejemplo, se cortó una descarga): hay que reintentar."""
+    if not BITACORA.exists():
+        return False
+    tipos = list(pd.read_csv(BITACORA, dtype=str).tipo)
+    ult = max((i for i, t in enumerate(tipos) if t in ("armado", "error_armado")), default=None)
+    return ult is not None and (tipos[ult] == "error_armado" or "error_fuente" in tipos[ult:])
+
+
 def actualizar(modo: str = "auto", avance=print) -> dict:
     """modo 'auto': revisa y rearma solo si hay novedades; 'revisar': solo revisa; 'forzar': revisa y rearma."""
     if modo not in ("auto", "revisar", "forzar"):
@@ -188,7 +199,11 @@ def actualizar(modo: str = "auto", avance=print) -> dict:
     filas += [{"tipo": "error_revision", "fuente": e.split(":")[0][:60], "detalle": e} for e in rev["errores"]]
     out = {"revision": rev, "armado": None}
     primera = not (common.PROCESSED / "nacional" / "lineage.csv").exists() or not list(OUTPUT.glob("RegionAI_DB_*.xlsx"))
-    if primera and modo == "auto":
+    if not primera and _quedo_incompleto():
+        primera = True
+        avance("La corrida anterior quedó incompleta: se reintenta lo que faltó.")
+        filas.append({"tipo": "revision", "fuente": "", "detalle": "la corrida anterior quedó incompleta: se arma de nuevo"})
+    elif primera and modo == "auto":
         filas.append({"tipo": "revision", "fuente": "", "detalle": "primera corrida en esta carpeta: se arma todo"})
     if modo == "revisar" or (modo == "auto" and not rev["novedades"] and not primera):
         filas.append({"tipo": "revision", "fuente": "", "detalle":

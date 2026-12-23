@@ -424,7 +424,7 @@ def build_regionai(out: Path) -> dict:
                   ("desocupacion_ent.csv", "tasa_desocupacion"), e, y)
             B.cap(sd, r, sI[y], None if inf is None else _get(inf, "tasa_informalidad", cve_ent=e, anio=y), "0.00",
                   f"{nom} informalidad {y}", ("informalidad_ent.csv", "tasa_informalidad"), e, y,
-                  motivo="fuente pendiente: TIL1 por entidad")
+                  motivo="falta informalidad_ent.csv")
             # Económicas
             B.cap(ec, r, eRE[y], _get(re_, "remesas_usd_mill", clave=e, anio=y), "#,##0", f"{nom} remesas {y}",
                   ("remesas.csv", "remesas_usd_mill"), e, y)
@@ -576,7 +576,6 @@ def _hoja_actualizacion(wb):
     from . import ediciones
     from .actualizacion import BITACORA, _pibe_ultimo_anio
     from .common import rel, ultima_version
-    from .nacional import _til1_infolaboral
 
     ed = ediciones.cargar()
     ws = wb.create_sheet("Actualización")
@@ -587,32 +586,19 @@ def _hoja_actualizacion(wb):
                 "siguen en data/raw y en la pestaña Fuentes (columna 'vigente').")
     ws["A2"].font = NOTE
     r = 3
-    desf = ediciones.notas_desfasadas(ed)
-    if desf:
-        ws.cell(r, 1, "ATENCIÓN: la pestaña Notas y explicacion_alertas_*.md se redactaron para otras ediciones de: "
-                      + ", ".join(desf) + ". Las cifras del libro sí son las vigentes; los textos explicativos deben "
-                      "revisarse a mano antes de entregar.").font = Font(name=FONT, size=11, bold=True, color="C00000")
-        r += 1
     r += 1
 
     def vig(nombre):
         p = ultima_version(nombre)
         return rel(p) if p else "(no descargado)"
 
-    try:
-        base, _ = _til1_infolaboral()
-        til = "{} {}T".format(*max((y, q) for _, y, q in base))
-    except Exception:
-        til = "(sin archivo)"
     filas = [
         ("INEGI PIBE (tabulados)", f"último año publicado: {_pibe_ultimo_anio()}", vig("inegi/tabulados_PIBE.zip"),
          "URL fija; se compara SHA256 en cada revisión"),
         ("SE IED, cifras actualizadas", f"{ed['ied_ac']['anio']} {ed['ied_ac']['trim']}T", ed["ied_ac"]["url"],
          "página de la SE; se toma el trimestre más reciente"),
         ("SE IED, cifras originales", f"{ed['ied_or']['anio']} {ed['ied_or']['trim']}T", ed["ied_or"]["url"], "contraste en Notas"),
-        ("INEGI ENOE TIL1 (Infolaboral)", f"hasta {til}", vig("inegi/enoe_infolaboral_TIL1_ent_2005_2026.xlsx"),
-         "base histórica; trimestres posteriores con microdatos"),
-        ("INEGI ENOE microdatos", f"último publicado: {ed['enoe']['anio']} {ed['enoe']['trim']}T", ed["enoe"]["url"],
+        ("INEGI ENOE microdatos (informalidad)", f"último publicado: {ed['enoe']['anio']} {ed['enoe']['trim']}T", ed["enoe"]["url"],
          "se prueba el trimestre siguiente en cada revisión"),
         ("INEGI ILMM (1er trimestre)", ", ".join(sorted(ed["ilmm"])), "; ".join(u.rsplit("/", 1)[1] for u in ed["ilmm"].values()),
          "una edición por año"),
@@ -676,6 +662,12 @@ def _f(x, d=1):
     return f"{x:,.{d}f}"
 
 
+def _cetm() -> str:
+    from . import ediciones
+
+    return "sectur/" + ediciones.cargar()["cetm"]["url"].rsplit("/", 1)[1]
+
+
 def notas_localai(mun) -> list[tuple[str, str, str, str]]:
     il = load("ilmm_mun.csv").pivot(index="clave_geo", columns="anio")
     nom = mun.set_index("clave_geo").municipio.str.replace(r",? ?Municipio [dD]e", "", regex=True).str.strip()
@@ -697,6 +689,7 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
     tops = "; ".join(f"{nom[c]} {_f(pc[2024][c], 0)} (2024) y {_f(pc[2025][c], 0)} (2025)" for c in top.index)
     tc = load("tipo_cambio.csv").set_index("anio").tipo_cambio
     g15 = {y: (PR[(15, y)] / PR[(15, y - 1)] - 1) * 100 for y in (2023, 2024)}
+    cetm = _cetm()
     rm = load("remesas.csv")
     rm = rm[rm.nivel == "mun"].set_index(["clave", "anio"]).remesas_usd_mill
     return [
@@ -720,7 +713,7 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
          f"Todos los municipios de un estado tienen el mismo crecimiento real y la misma TMAC. En el Edomex, 2023 = "
          f"{_f(g15[2023], 2)} y 2024 = {_f(g15[2024], 2)}.",
          "Por método, el %VACB del CE 2024 es fijo, así que el PIBM real se mueve igual que el PIBE de su estado. "
-         "INEGI revisa el PIBE en cada publicación: el tabulado vigente trae 2024R y 2025P.",
+         "INEGI revisa el PIBE en cada publicación (el tabulado marca con R los años revisados y con P los preliminares).",
          "PIBE_2.xlsx (data/raw/inegi/tabulados_PIBE.zip)."),
         ("Tipo de cambio",
          f"2024 = {_f(tc[2024], 4)} y 2025 = {_f(tc[2025], 4)} (Banxico SF60653).",
@@ -732,20 +725,28 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
          "Banxico revisa cada trimestre las remesas (las remesas directas se ajustan con la estadística final de INEGI). "
          "Bacalar no tiene serie en el cuadro CE166 de Banxico; "
          "se deja vacío y no en cero.",
-         "banxico/CE166_mun89_*.json; nota al pie del comunicado de remesas (banxico/comunicado_remesas_2025_12.pdf)."),
+         "banxico/CE166_mun89_*.json."),
         ("Turismo por municipio",
          "Corregidora y Apodaca quedan vacíos.",
          "Un centro turístico de DataTur se asigna solo al municipio donde está. Los municipios que no son centro "
-         "quedan vacíos, no en cero. DataTur revisa el año anterior en cada compendio (se usa el Compendio 2025).",
-         "sectur/CETM2025.zip, 5_1.xlsx."),
+         "quedan vacíos, no en cero. DataTur revisa el año anterior en cada compendio.",
+         f"{cetm}, 5_1.xlsx."),
         _nota_rezago_eic(),
     ]
+
+
+def _se(clave: str) -> str:
+    """Archivo vigente de la SE ('ied_ac' actualizada, 'ied_or' original), como se cita en Fuentes."""
+    from . import ediciones
+
+    return "se/" + ediciones.cargar()[clave]["url"].rsplit("/", 1)[1]
 
 
 def notas_regionai() -> list[tuple[str, str, str, str]]:
     rm = load("remesas.csv")
     rm = rm[rm.nivel == "ent"].set_index(["clave", "anio"]).remesas_usd_mill
     ied = load("ied_ent.csv").set_index(["cve_ent", "anio"]).ied_usd_mill
+    io = load("ied_original_ent.csv").set_index(["cve_ent", "anio"]).ied_original_usd_mill
     pibe = load("pibe_ent.csv").set_index(["cve_ent", "anio"])
     PR = pibe.pibe_constantes_2018
     pe = load("pob_ent.csv").set_index(["cve_ent", "anio"]).poblacion
@@ -753,27 +754,24 @@ def notas_regionai() -> list[tuple[str, str, str, str]]:
     g = {y: (PR[(0, y)] / PR[(0, y - 1)] - 1) * 100 for y in (2024, 2025)}
     return [
         ("Remesas: revisión de Banxico",
-         f"Nacional 2024 = {_f(rm[(0, 2024)])} y 2025 = {_f(rm[(0, 2025)])} millones de dólares. El comunicado de "
-         f"Banxico de feb-2026 (y la prensa) dice 64,746 y 61,791 (−4.6 %). Con las cifras vigentes la caída 2025 es "
-         f"{_f((rm[(0, 2025)] / rm[(0, 2024)] - 1) * 100)} %.",
-         "Banxico revisó la serie después del comunicado: las remesas directas son estimaciones preliminares que "
-         "'se revisan trimestralmente con la estadística final proporcionada por el INEGI' (nota al pie del comunicado). "
-         "La serie vigente del SIE (SE27803) es la que usa Banxico hoy: su comunicado de septiembre de 2026 compara "
-         "contra enero-septiembre 2025 = 46,184, igual a la suma de la serie descargada. Quien cite la cifra de prensa "
-         "verá esta diferencia.",
-         "banxico/SE27803_2015_2025.json; banxico/comunicado_remesas_2025_12.pdf (61,791 / 64,746); "
-         "banxico/comunicado_remesas_2026_09.pdf (base 2025 revisada). Σ 32 entidades = Nacional."),
+         f"Nacional 2024 = {_f(rm[(0, 2024)])} y 2025 = {_f(rm[(0, 2025)])} millones de dólares "
+         f"({_f((rm[(0, 2025)] / rm[(0, 2024)] - 1) * 100)} %). Pueden no coincidir con las del comunicado de prensa de su año.",
+         "Las remesas directas se publican primero como estimación preliminar y Banxico las revisa cada trimestre con la "
+         "estadística final de INEGI. El libro usa la serie vigente del SIE (SE27803) al momento de la descarga. Quien cite "
+         "la cifra de prensa verá la diferencia.",
+         "banxico/SE27803_*.json. Σ 32 entidades = Nacional."),
         ("IED: cifras actualizadas vs originalmente publicadas",
          f"Nacional 2025 = {_f(ied[(0, 2025)])}; Edomex 2024 = {_f(ied[(15, 2024)])} y 2025 = {_f(ied[(15, 2025)])} "
-         f"millones de dólares. El informe de la SE de 4T 2025 dice Nacional 40,871 y Edomex 3,279 (+24.1 % contra "
-         f"2,642 de 2024).",
+         f"millones de dólares. Las cifras que anunció la SE al cierre de cada año son Nacional 2025 = {_f(io[(0, 2025)])}; "
+         f"Edomex 2024 = {_f(io[(15, 2024)])} y 2025 = {_f(io[(15, 2025)])} "
+         f"({(io[(15, 2025)] / io[(15, 2024)] - 1) * 100:+.1f} %).",
          "La SE publica dos series. En comunicados e informes usa las cifras 'originalmente publicadas' y calcula el "
          "crecimiento entre ellas. La serie 'actualizada' se revisa en cada edición conforme llegan notificaciones al "
-         "RNIE. RegionAI usa la actualizada más reciente (edición 3T 2026), que es la comparable entre años. Por eso el "
-         "24.1 % del comunicado no se reproduce: con cifras actualizadas el Edomex crece "
+         "RNIE. RegionAI usa la actualizada más reciente, que es la comparable entre años. Por eso el "
+         "crecimiento del comunicado no se reproduce: con cifras actualizadas el Edomex crece "
          f"{_f((ied[(15, 2025)] / ied[(15, 2024)] - 1) * 100)} %.",
-         "se/2026_3T_Flujos_EF_AC_5.xlsx (hoja 'EF por Tipo de Inversión', 4o trimestre acumulado); "
-         "se/Informe_IED_Congreso_4T2025.pdf; se/2026_3T_Datos_originales_y_actualizacion.xlsx."),
+         f"{_se('ied_ac')} (actualizada) y {_se('ied_or')} (original), hoja 'EF por Tipo de Inversión', 4o trimestre "
+         "acumulado."),
         ("Población: CONAPO",
          f"Nacional 2024 = {_f(pe[(0, 2024)], 0)}; 2015 = "
          f"{_f(pe[(0, 2015)], 0)}.",
@@ -786,19 +784,20 @@ def notas_regionai() -> list[tuple[str, str, str, str]]:
          "banxico/SF60653_*.json."),
         ("PIBE: revisión de INEGI",
          f"Crecimiento real nacional 2024 = {_f(g[2024])} %; 2025 = {_f(g[2025])} %.",
-         "INEGI revisa el año anterior en cada publicación del PIBE. El tabulado vigente trae 2024R (revisado) y 2025P "
-         "(preliminar).",
+         "INEGI revisa el año anterior en cada publicación del PIBE (el tabulado marca con R los años revisados y con P los "
+         "preliminares).",
          "inegi/tabulados_PIBE.zip (PIBE_2.xlsx)."),
         ("Desocupación e informalidad estatales",
          "Promedio anual de los trimestres de la ENOE. 2020 usa 3 trimestres.",
          "La ENOE no se levantó en el 2T de 2020 (pandemia). La desocupación es PD/PEA de BISE; la informalidad es la "
-         "TIL1 de los Indicadores estratégicos (Infolaboral), y su 1er trimestre coincide con el ILMM estatal.",
-         "inegi/BISE_*.json; inegi/enoe_infolaboral_TIL1_ent_2005_2026.xlsx."),
+         "TIL1 calculada con los microdatos de cada trimestre, porque INEGI no ofrece descarga directa de la serie por "
+         "entidad. Su 1er trimestre coincide con el ILMM estatal.",
+         "inegi/BISE_*.json; inegi/*trim*_csv.zip (microdatos ENOE, tabla SDEMT); contrastes en la pestaña Validaciones."),
         ("Exportaciones y turismo",
          "Las cifras de 2024 son las revisadas.",
-         "INEGI revisó 2024 en la ETEF del 31-mar-2026 y DataTur en el Compendio 2025. El Nacional de exportaciones es "
+         "INEGI y DataTur revisan el año anterior en cada publicación. El Nacional de exportaciones es "
          "la suma de las 32 entidades porque la ETEF no publica un total.",
-         "inegi/conjunto_de_datos_eef_csv.zip; sectur/CETM2025.zip."),
+         f"inegi/conjunto_de_datos_eef_csv.zip; {_cetm()}."),
         _nota_rezago_eic(),
     ]
 
@@ -834,17 +833,20 @@ def _tabla_ied_original(B: "Libro", eIE: dict):
                 Libro.f(ws, r, c0 + 3, f'=IFERROR({L(c0)}{r}/{L(c0)}{r - 1}-1,"")', "0.0%")
                 Libro.f(ws, r, c0 + 4, f'=IFERROR({L(c0 + 1)}{r}/{L(c0 + 1)}{r - 1}-1,"")', "0.0%")
     rn = h + 2 + len(anios)
+    io = io_.set_index(["cve_ent", "anio"]).ied_original_usd_mill
+    ac = load("ied_ent.csv").set_index(["cve_ent", "anio"]).ied_usd_mill
+    u = int(max(y for y in anios if (15, y) in ac.index))
+    crec = [(s[(15, u)] / s[(15, u - 1)] - 1) * 100 for s in (io, ac)]
+    dif = [(ac[(15, y)] / io[(15, y)] - 1) * 100 for y in (u - 1, u)]
     for k, tx in enumerate([
-        "Lectura: la SE comunica el crecimiento comparando cifras originales (Edomex 2025: 3,279 vs 2,642 = +24.1 %). "
-        "Con la serie actualizada, la IED 2024 del Edomex quedó 17 % por debajo de lo anunciado y la de 2025 ligeramente "
-        "arriba, así que el crecimiento 2025 sale mucho mayor.",
-        "Por qué cambia (SE, Informe al Congreso 4T 2025, sección 3.8 'Actualizaciones'): las cifras son preliminares "
-        "porque algunas empresas notifican al RNIE con rezago; se actualizan en cada informe trimestral y la "
-        "actualización 'puede afectar a todo el periodo desde 2006'. Una revisión a la baja como la del Edomex 2024 "
-        "implica notificaciones posteriores con montos negativos o correcciones; la SE no publica el detalle por "
-        "movimiento, así que la causa específica no se puede verificar con datos públicos.",
-        "Ambas series son oficiales y se descargaron de la misma página de la SE (edición 3T 2026): archivo 5 (cifras "
-        "actualizadas, usado en la base) y archivo 11A (cifras originalmente publicadas, solo contraste, 2018-2025).",
+        f"Lectura: la SE comunica el crecimiento comparando cifras originales (Edomex {u}: {_f(io[(15, u)], 0)} vs "
+        f"{_f(io[(15, u - 1)], 0)} = {crec[0]:+.1f} %). En la serie actualizada, la IED del Edomex cambió {dif[0]:+.1f} % en "
+        f"{u - 1} y {dif[1]:+.1f} % en {u} respecto de lo anunciado, y el crecimiento {u} es {crec[1]:+.1f} %.",
+        "Por qué cambia (SE, informes al Congreso, sección 'Actualizaciones'): las cifras son preliminares porque algunas "
+        "empresas notifican al RNIE con rezago, y se actualizan en cada informe trimestral. La SE no publica el detalle por "
+        "movimiento, así que la causa específica de una revisión no se puede verificar con datos públicos.",
+        f"Ambas series son oficiales y se descargan de la misma página de la SE: {_se('ied_ac')} (cifras actualizadas, usado "
+        f"en la base) y {_se('ied_or')} (cifras originalmente publicadas, solo contraste).",
     ]):
         c = ws.cell(rn + k, 1, tx)
         c.font = Font(name=FONT, size=10)
@@ -860,7 +862,7 @@ def _tabla_ied_componentes(B: "Libro"):
     r0 = ws.max_row + 3
     ws.cell(r0, 1, "Edomex 2024: dónde está la revisión de la IED (millones de USD, acumulado del año)").font = Font(
         name=FONT, size=11, bold=True)
-    ws.cell(r0 + 1, 1, "Ambas series de la SE, edición 3T 2026 (hoja 'EF por Tipo de Inversión'). Texto azul = "
+    ws.cell(r0 + 1, 1, "Ambas series de la SE, edición vigente (hoja 'EF por Tipo de Inversión'). Texto azul = "
                        "captura; el resto son fórmulas. Flujo del 4T = acumulado a diciembre − acumulado a "
                        "septiembre.").font = NOTE
     hdr = ["Componente", "Original ene-sep", "Original ene-dic", "Actualizada ene-sep", "Actualizada ene-dic",
@@ -885,18 +887,19 @@ def _tabla_ied_componentes(B: "Libro"):
     ws.cell(rc, 1, "Comprobación: suma de componentes − total").font = NOTE
     for j in range(2, 10):
         Libro.f(ws, rc, j, f"=SUM({L(j)}{h + 2}:{L(j)}{h + 4})-{L(j)}{h + 1}", "#,##0.0")
+    x = d.set_index(["serie", "componente", "trimestre"]).ied_usd_mill
+    dc = {(c, q): x[("actualizada", c, q)] - x[("original", c, q)] for c in comps for q in (3, 4)}
+    q4 = {s: x[(s, "Total", 4)] - x[(s, "Total", 3)] for s in ("original", "actualizada")}
     for k, tx in enumerate([
-        "Lectura: de enero a septiembre de 2024 las dos series casi coinciden (diferencia de −2.0). Toda la revisión cae "
-        "en el 4o trimestre y casi toda en 'Cuentas entre compañías' (−449.6 de −446.3). 'Reinversión de utilidades' no "
-        "cambia y 'Nuevas inversiones' cambia +3.3. Con la cifra original, el 4T aportaba +47.1; con la actualizada, −397.2.",
+        f"Lectura: la serie actualizada difiere de la original en {dc[('Total', 3)]:+,.1f} a septiembre y en "
+        f"{dc[('Total', 4)]:+,.1f} a diciembre. Por componente, a diciembre: "
+        + "; ".join(f"{c} {dc[(c, 4)]:+,.1f}" for c in comps[1:])
+        + f". Flujo del 4T: {q4['original']:+,.1f} con la original y {q4['actualizada']:+,.1f} con la actualizada.",
         "'Cuentas entre compañías' son préstamos y pagos entre la casa matriz extranjera y su filial en México; un flujo "
-        "negativo es un pago o reembolso neto a la matriz. Según la SE (Informe al Congreso 4T 2025, secc. 3.8), las "
-        "empresas notifican al RNIE con rezago y cada informe puede revisar toda la serie. La SE no publica el detalle por "
-        "empresa, así que la notificación específica que movió el 4T 2024 no se puede identificar.",
-        "Fuentes: se/2026_3T_Flujos_EF_OR_11A.xlsx (original) y se/2026_3T_Flujos_EF_AC_5.xlsx (actualizada), fila "
-        "'Estado de México' y sus tres sub-filas; la original de 2,641.7 coincide con el Informe al Congreso 4T 2024 "
-        "(se/Informe_Congreso_2024_4T.pdf: 2,642). La actualizada coincide en las hojas por origen y por actividad, y en "
-        "la edición de datos.gob.mx de ago-2026 (2,195.30).",
+        "negativo es un pago o reembolso neto a la matriz. Según la SE, las empresas notifican al RNIE con rezago y cada "
+        "informe puede revisar toda la serie. La SE no publica el detalle por "
+        "empresa, así que la notificación específica que movió la cifra no se puede identificar.",
+        f"Fuentes: {_se('ied_or')} (original) y {_se('ied_ac')} (actualizada), fila 'Estado de México' y sus tres sub-filas.",
     ]):
         r = rc + 2 + k
         c = ws.cell(r, 1, tx)

@@ -700,7 +700,7 @@ def exportaciones_ent() -> pd.DataFrame:
     conjunto_de_datos/eef_estatal_anual_tr_cifra_2007_2025.csv, VAL_USD en MILES de dólares. El archivo no trae fila
     de total: según los metadatos, CODIGO_SCIAN '000' es la suma de los subsectores confidenciales, así que el total
     de la entidad = suma de VAL_USD de todos sus renglones (los 'No disponible' van vacíos). Nacional = suma de las 32
-    entidades (los metadatos: 602,421 millones de USD en 2025)."""
+    entidades."""
     p = download(ETEF_URL, "inegi/conjunto_de_datos_eef_csv.zip", "INEGI, Exportaciones por Entidad Federativa (ETEF), datos abiertos",
                  nota="https://www.inegi.org.mx/programas/exporta_ef/#datos_abiertos")
     rel = _rel(p)
@@ -774,15 +774,6 @@ def pobreza_ent() -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------------------------- IED (SE)
-IED_URL = ("https://repodatos.atdt.gob.mx/api_update/secretaria_economia/inversion_extranjera_directa/"
-           "b2026_01t_act_ti_destino.csv")
-IED_REL = "se/ied_b2026_01t_act_ti_destino.csv"
-
-
-IED_SE_URL = "https://www.gob.mx/cms/uploads/attachment/file/1118567/2026_3T_Flujos_EF_AC_5.xlsx"
-IED_SE_REL = "se/2026_3T_Flujos_EF_AC_5.xlsx"
-
-
 def _ied_archivo(clave: str) -> Path:
     """Archivo vigente de la SE ('ied_ac' = cifras actualizadas, 'ied_or' = originalmente publicadas), según
     data/ediciones.json (lo actualiza localai.ediciones leyendo la página de la SE)."""
@@ -795,17 +786,15 @@ def _ied_archivo(clave: str) -> Path:
 def ied_ent() -> pd.DataFrame:
     """Secretaría de Economía, 'Información estadística de flujos de IED hacia México por entidad federativa'
     (cifras ACTUALIZADAS, edición 3T 2026, 'con información al 30 de septiembre de 2026'), publicada en
-    https://www.gob.mx/se/acciones-y-programas/competitividad-y-normatividad-inversion-extranjera-directa (IED_SE_URL).
+    https://www.gob.mx/se/acciones-y-programas/competitividad-y-normatividad-inversion-extranjera-directa.
     Hoja 'EF por Tipo de Inversión': fila 3 = año, fila 4 = trimestre, filas de entidad (sin las sub-filas 'Nuevas
     inversiones', 'Reinversión de utilidades', 'Cuentas entre compañías'); millones de USD corrientes. Los flujos son
     'trimestrales acumulados desde el inicio de cada año' (título de la hoja), así que el anual = trimestre 4.
     'Total general' = Nacional y se valida que sea la suma de las 32 entidades.
 
-    Cifras actualizadas vs originalmente publicadas: los comunicados e informes de la SE (p. ej. Informe al Congreso
-    4T 2025: Nacional 40,871; Edomex 3,279, +24.1 % contra 2,642 de 2024) comparan cifras ORIGINALMENTE publicadas.
-    Esta base usa la serie actualizada, que la SE revisa en cada edición conforme llegan notificaciones al RNIE.
-    Antes se usó el CSV de datos.gob.mx b2026_01t_act_ti_destino.csv (actualizado al 28-ago-2026); se sustituyó por
-    esta edición más reciente (2025: Nacional 40,812 -> 42,827; Edomex 3,121.8 -> 3,314.9)."""
+    Cifras actualizadas vs originalmente publicadas: los comunicados e informes de la SE comparan cifras ORIGINALMENTE
+    publicadas (ied_original_ent). Esta base usa la serie actualizada, que la SE revisa en cada edición conforme llegan
+    notificaciones al RNIE."""
     import openpyxl
 
     p = _ied_archivo("ied_ac")
@@ -847,119 +836,117 @@ def ied_ent() -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------------------------- informalidad (TIL1) por entidad
-TIL1_REL = "inegi/enoe_infolaboral_TIL1_ent_2005_2026.xlsx"
-TIL1_URL = "https://www.inegi.org.mx/programas/enoe/15ymas/tabulados/infolaboral.html"
+def _enoe_zip(anio: int, trim: int) -> Path | None:
+    """ZIP de microdatos ya descargado de ese trimestre, o None."""
+    for n in (f"enoe_{anio}_trim{trim}_csv.zip", f"enoe_n_{anio}_trim{trim}_csv.zip", f"{anio}trim{trim}_csv.zip"):
+        p = ultima_version(f"inegi/{n}")
+        if p is not None:
+            return p
+    return None
 
 
-def til1_microdatos(anio: int, trim: int) -> dict[int, tuple[float, str, str]]:
+def _col(c: str) -> str:
+    """Nombre de columna limpio: algunos trimestres (2T 2022) traen la marca BOM de UTF-8 al inicio del archivo."""
+    return c.replace("\ufeff", "").replace("\u00ef\u00bb\u00bf", "").strip().strip('"').lower()
+
+
+def til1_microdatos(p: Path) -> pd.DataFrame:
     """TIL1 de un trimestre calculada con los microdatos de la ENOE (INEGI, ediciones.ENOE_BASE), tabla SDEMT:
     ocupados = clase2 = 1 con entrevista completa (r_def = 0), residentes habituales (c_res 1 o 3) y 15 a 98 años;
-    informales = ocupados con emp_ppal = 1; tasa = Σ fac_tri(informales) / Σ fac_tri(ocupados) × 100.
-    Es el criterio de INEGI: con el 3T 2026 reproduce Infolaboral en las 33 áreas (dif. máx. 5e-7 pp, 2026-12-09).
-    Devuelve {clave (0 = Nacional): (tasa, archivo crudo, ubicación)}."""
-    nombre = f"inegi/enoe_{anio}_trim{trim}_csv.zip"
-    p = ultima_version(nombre) or ultima_version(nombre.replace("enoe_", "enoe_n_"))
-    if p is None:
-        url = ediciones.enoe_url(anio, trim)
-        if url is None:
-            raise NotImplementedError(f"ENOE {anio} {trim}T: microdatos no publicados")
-        p = download(url, "inegi/" + url.rsplit("/", 1)[1], f"INEGI, ENOE microdatos {anio} {trim}T",
-                     nota="https://www.inegi.org.mx/programas/enoe/15ymas/#microdatos")
+    informales = ocupados con emp_ppal = 1; tasa = Σ factor(informales) / Σ factor(ocupados) × 100. El factor es
+    fac_tri desde 2020 3T y fac hasta 2020 1T.
+    Devuelve cve_ent (0 = Nacional), ocupados, informales, archivo_crudo y ubicacion."""
     z = zipfile.ZipFile(p)
     m = next(n for n in z.namelist() if re.search(r"sdemt\w*\.csv$", n, re.I))
     with z.open(m) as f:
-        cols = [c.strip().lower() for c in f.readline().decode("latin-1").split(",")]
-    usar = ["cve_ent" if "cve_ent" in cols else "ent", "clase2", "emp_ppal", "fac_tri", "r_def", "c_res", "eda"]
+        cols = [_col(c) for c in f.readline().decode("latin-1").split(",")]
+    fac = "fac_tri" if "fac_tri" in cols else "fac"
+    usar = ["cve_ent" if "cve_ent" in cols else "ent", "clase2", "emp_ppal", fac, "r_def", "c_res", "eda"]
+    if not set(usar) <= set(cols):
+        raise ValueError(f"ENOE {p.name}: faltan columnas {sorted(set(usar) - set(cols))} en {m}")
     with z.open(m) as f:
-        d = pd.read_csv(f, encoding="latin-1", usecols=lambda c: c.strip().lower() in usar, low_memory=False)
-    d.columns = [c.strip().lower() for c in d.columns]
+        d = pd.read_csv(f, encoding="latin-1", usecols=lambda c: _col(c) in usar, low_memory=False)
+    d.columns = [_col(c) for c in d.columns]
     d = d.rename(columns={"ent": "cve_ent"}).apply(pd.to_numeric, errors="coerce")
     oc = d[(d.r_def == 0) & d.c_res.isin([1, 3]) & d.eda.between(15, 98) & (d.clase2 == 1)]
-    inf = oc[oc.emp_ppal == 1].groupby("cve_ent").fac_tri.sum()
-    tot = oc.groupby("cve_ent").fac_tri.sum()
-    if sorted(tot.index.astype(int)) != list(range(1, 33)):
-        raise ValueError(f"ENOE {anio} {trim}T: no vienen las 32 entidades en {m}")
-    crit = "clase2=1, r_def=0, c_res 1 o 3, eda 15-98"
-    out = {0: (100 * inf.sum() / tot.sum(), _rel(p), f"{m}: Σ fac_tri con emp_ppal=1 / Σ fac_tri de ocupados ({crit}), "
-                                                       f"32 entidades")}
-    for e in range(1, 33):
-        out[e] = (100 * inf.get(e, 0.0) / tot[e], _rel(p),
-                  f"{m}: Σ fac_tri con emp_ppal=1 / Σ fac_tri de ocupados ({crit}), cve_ent={e}")
-    return out
+    g = pd.DataFrame({"ocupados": oc.groupby("cve_ent")[fac].sum(),
+                      "informales": oc[oc.emp_ppal == 1].groupby("cve_ent")[fac].sum()})
+    if sorted(g.index.astype(int)) != list(range(1, 33)) or g.isna().any().any():
+        raise ValueError(f"ENOE {p.name}: no vienen las 32 entidades en {m}")
+    g.loc[0] = g.sum()
+    g = g.sort_index().rename_axis("cve_ent").reset_index().astype({"cve_ent": int})
+    g["archivo_crudo"] = _rel(p)
+    g["ubicacion"] = (f"{m}: Σ {fac} con emp_ppal=1 / Σ {fac} de ocupados (clase2=1, r_def=0, c_res 1 o 3, eda 15-98), "
+                      + g.cve_ent.map(lambda e: "32 entidades" if e == 0 else f"entidad {e}"))
+    return g
 
 
-def _til1_infolaboral() -> tuple[dict[tuple[int, int, int], tuple[float, str]], str]:
-    """{(clave, año, trimestre): (valor, columna)} del XLSX de Infolaboral y su ruta relativa."""
-    import openpyxl
-    from openpyxl.utils import get_column_letter
+def til1_trimestral() -> pd.DataFrame:
+    """TIL1 de cada trimestre de los años de RegionAI, del primero al último publicado (til1_trimestral.csv). Baja de
+    INEGI los microdatos que falten y calcula solo los trimestres que no estaban calculados."""
+    from concurrent.futures import ThreadPoolExecutor
 
-    p = ultima_version(TIL1_REL)
-    if p is None:
-        raise NotImplementedError(f"Informalidad: falta {TIL1_REL} (exportar XLSX de {TIL1_URL})")
-    ws = openpyxl.load_workbook(p, read_only=True)["Página 1"]
-    per, area, _, sexo, val = list(ws.iter_rows(min_row=6, max_row=10, values_only=True))
-    if "TIL 1" not in str(val[0]):
-        raise ValueError(f"Informalidad: la fila 10 no es TIL 1: {val[0]}")
-    out = {}
-    pp = aa = None
-    for j in range(1, len(val)):
-        pp, aa = per[j] or pp, area[j] or aa
-        if sexo[j] != "Total" or val[j] is None:
-            continue
-        m = re.fullmatch(r"(\d{4}) (\d)T", str(pp).strip())
-        e = 0 if aa == "Nacional" else cve_ent(aa)
-        out[(e, int(m.group(1)), int(m.group(2)))] = (float(val[j]), get_column_letter(j + 1))
-    return out, _rel(p)
+    from .common import fetch
+
+    ed = ediciones.cargar()["enoe"]
+    # La ENOE no se levantó en el 2T de 2020 (pandemia).
+    trims = [(y, q) for y in load_config()["nacional"]["anios_regionai"] for q in range(1, 5)
+             if (y, q) != (2020, 2) and (y, q) <= (ed["anio"], ed["trim"])]
+    cache = PN / "til1_trimestral.csv"
+    hechos = pd.read_csv(cache) if cache.exists() else pd.DataFrame(columns=["archivo_crudo"])
+    partes = []
+    with ThreadPoolExecutor(4) as ex:
+        for i in range(0, len(trims), 4):         # de 4 en 4: se baja y se calcula en paralelo, se guarda en serie
+            lote = trims[i:i + 4]
+            zips = {t: _enoe_zip(*t) for t in lote}
+            faltan = [t for t in lote if zips[t] is None]
+            urls = list(ex.map(lambda t: ediciones.enoe_url(*t), faltan))
+            if None in urls:
+                raise ValueError(f"ENOE: INEGI no entrega los microdatos de {faltan[urls.index(None)]}")
+            for t, u, b in zip(faltan, urls, ex.map(fetch, urls)):
+                zips[t] = download(u, "inegi/" + u.rsplit("/", 1)[1], f"INEGI, ENOE microdatos {t[0]} {t[1]}T",
+                                   nota="https://www.inegi.org.mx/programas/enoe/15ymas/#microdatos", contenido=b)
+            nuevos = [t for t in lote if _rel(zips[t]) not in set(hechos.archivo_crudo)]
+            partes += [d.assign(anio=t[0], trim=t[1]) for t, d in zip(nuevos, ex.map(lambda t: til1_microdatos(zips[t]), nuevos))]
+            partes += [hechos[hechos.archivo_crudo == _rel(zips[t])] for t in lote if t not in nuevos]
+            if nuevos:
+                print(f"           ENOE: {min(i + 4, len(trims))} de {len(trims)} trimestres", flush=True)
+    df = pd.concat(partes, ignore_index=True).sort_values(["anio", "trim", "cve_ent"])
+    df["til1"] = 100 * df.informales.astype(float) / df.ocupados.astype(float)
+    PN.mkdir(parents=True, exist_ok=True)
+    df.to_csv(cache, index=False, encoding="utf-8")
+    return df
 
 
 def informalidad_ent() -> pd.DataFrame:
-    """Tasa de informalidad laboral 1 (TIL1) por entidad, promedio anual de los trimestres publicados.
-      - Base histórica: INEGI, ENOE, 'Indicadores estratégicos' (Infolaboral, tabulado interactivo, TIL1_URL),
-        indicador '10.9. Tasa de informalidad laboral (TIL 1)', sexo 'Total', Nacional + 32 entidades, 2005 1T-2026 3T.
-        Se exportó a XLSX con el navegador del responsable (2026-12-07) porque el tabulado no tiene descarga directa; el
-        CSV redondea a enteros y no se usa. Hoja 'Página 1': fila 6 = periodo, 7 = área, 9 = sexo, 10 = valor.
-        Ojo: INEGI repondera la serie (2005-2021) y Data México no, por eso no se usa Data México como insumo.
-      - Trimestres posteriores al último de Infolaboral: til1_microdatos() con los microdatos oficiales de la ENOE
-        (mismo resultado que Infolaboral, verificado con el 3T 2026).
-    2020 tiene 3 trimestres porque la ENOE no se levantó en el 2T de 2020. Contraste: el ILMM por entidad (filas
-    mun = 0) del 1T 2024 y 1T 2025 es igual a la TIL1 de ese trimestre."""
-    anios = load_config()["nacional"]["anios_regionai"]
-    base, rel_b = _til1_infolaboral()
-    ult = max((y, q) for _, y, q in base)
-    q: dict[tuple[int, int], list[tuple[str, float, str, str]]] = {}
-    for (e, y, t_), (v, c) in base.items():
-        if y in anios:
-            q.setdefault((e, y), []).append((f"{y} {t_}T", v, rel_b, f"hoja 'Página 1', fila 10, col. {c}"))
-    ed = ediciones.cargar()["enoe"]
-    for y in anios:
-        for t_ in range(1, 5):
-            if (y, t_) <= ult or (y, t_) > (ed["anio"], ed["trim"]):
-                continue
-            for e, (v, r_, ub) in til1_microdatos(y, t_).items():
-                q.setdefault((e, y), []).append((f"{y} {t_}T", v, r_, ub))
+    """Tasa de informalidad laboral 1 (TIL1) por entidad = promedio simple de los trimestres publicados del año, cada uno
+    calculado con los microdatos oficiales de la ENOE (til1_trimestral). 2020 tiene 3 trimestres porque la ENOE no se
+    levantó en el 2T.
+    INEGI publica esta serie por entidad solo en un tabulado interactivo sin descarga directa (Infolaboral) y su API de
+    indicadores trae la TIL1 nacional, no la estatal; por eso se calcula. El 2026-12-23 se comparó con ese tabulado:
+    mismos valores en las 33 áreas de los 43 trimestres de 2015 a 2025 (diferencia de redondeo, < 1e-6 pp).
+    Contrastes automáticos en la validación: ocupados = PEA − desocupados de la API de INEGI en cada trimestre, y
+    1T = ILMM estatal."""
+    t = til1_trimestral()
     rows, lin = [], []
-    for (e, y), obs in sorted(q.items()):
-        rows.append({"cve_ent": e, "anio": y, "tasa_informalidad": sum(o[1] for o in obs) / len(obs),
-                     "trimestres": len(obs)})
-        crudos = sorted({o[2] for o in obs})
-        lin.append({"columna": "tasa_informalidad", "clave": e, "anio": y, "archivo_crudo": " + ".join(crudos),
-                    "ubicacion": "TIL 1, sexo Total, promedio de " + "; ".join(f"{o[0]} ({o[3]}) = {o[1]}" for o in obs)})
+    for (e, y), g in t.groupby(["cve_ent", "anio"]):
+        rows.append({"cve_ent": int(e), "anio": int(y), "tasa_informalidad": g.til1.mean(), "trimestres": len(g)})
+        lin.append({"columna": "tasa_informalidad", "clave": int(e), "anio": int(y),
+                    "archivo_crudo": " + ".join(g.archivo_crudo),
+                    "ubicacion": "TIL1, promedio de " + "; ".join(f"{y} {x.trim}T ({x.ubicacion}) = {x.til1}"
+                                                                  for x in g.itertuples())})
     df = pd.DataFrame(rows)
-    falta = {(e, y) for e in ENTIDADES for y in anios} - set(zip(df.cve_ent, df.anio))
+    falta = {(e, y) for e in ENTIDADES for y in load_config()["nacional"]["anios_regionai"]} - set(zip(df.cve_ent, df.anio))
     if falta:
         raise ValueError(f"Informalidad: faltan {sorted(falta)[:10]}")
     return _save(df, "informalidad_ent.csv", lin)
 
 
-IED_OR_URL = "https://www.gob.mx/cms/uploads/attachment/file/1118390/2026_3T_Flujos_EF_OR_11A.xlsx"
-IED_OR_REL = "se/2026_3T_Flujos_EF_OR_11A.xlsx"
-
-
 def ied_original_ent() -> pd.DataFrame:
     """Secretaría de Economía, IED por entidad con cifras ORIGINALMENTE PUBLICADAS al cierre de cada trimestre
-    (edición 3T 2026, archivo 11A, IED_OR_URL). Hoja 'EF por Tipo de Inversión', misma estructura que la serie
+    (edición 3T 2026, archivo 11A). Hoja 'EF por Tipo de Inversión', misma estructura que la serie
     actualizada; cubre 2018 1T - 2026 3T. Anual = trimestre 4 (acumulado del año) = cifra con que la SE anunció cada
-    año (p. ej. 2025: Nacional 40,870.8 y Edomex 3,279; 2024: 36,872.4 y 2,642). Solo se usa como contraste en la
+    año. Solo se usa como contraste en la
     pestaña Notas de RegionAI; los datos de la base son la serie actualizada (ied_ent)."""
     import openpyxl
     from openpyxl.utils import get_column_letter
@@ -1000,7 +987,7 @@ def ied_componentes(cve: int = 15, anio: int = 2024) -> pd.DataFrame:
     de la IED de una entidad, acumulado al 3er y 4o trimestre, en la serie ORIGINAL (archivo 11A) y la ACTUALIZADA
     (archivo 5), ambas de la edición 3T 2026 de la SE (hoja 'EF por Tipo de Inversión'; las tres sub-filas van justo
     debajo de la fila de la entidad y suman su total). Solo se usa en la pestaña Notas de RegionAI para explicar la
-    revisión del Edomex 2024 (original 2,641.7 vs actualizada 2,195.3)."""
+    revisión del Edomex 2024."""
     import openpyxl
     from openpyxl.utils import get_column_letter
 

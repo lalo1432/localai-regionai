@@ -62,11 +62,10 @@ def til1() -> pd.DataFrame:
 
 
 def contraste_til1() -> pd.DataFrame:
-    """Compara la TIL1 de Data México con la de INEGI (Infolaboral) por trimestre. Solo informativo."""
-    from .nacional import _til1_infolaboral
+    """Compara la TIL1 de Data México con la calculada con microdatos de INEGI, por trimestre. Solo informativo."""
+    from .nacional import til1_trimestral
 
-    base, _ = _til1_infolaboral()
-    inegi = pd.DataFrame([{"cve_ent": e, "anio": y, "trim": q, "til1_inegi": v[0]} for (e, y, q), v in base.items()])
+    inegi = til1_trimestral().rename(columns={"til1": "til1_inegi"})[["cve_ent", "anio", "trim", "til1_inegi"]]
     m = inegi.merge(til1(), on=["cve_ent", "anio", "trim"])
     m["dif_pp"] = m.til1_datamexico - m.til1_inegi
     return m

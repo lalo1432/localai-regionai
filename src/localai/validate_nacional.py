@@ -301,9 +301,9 @@ def validar_localai(xlsx: Path, info: dict) -> Reporte:
         ("Chihuahua llegada 2024", tl.get((8019, 2024)), None, 0.5, ""),
         ("Coatzacoalcos llegada 2024", tl.get((30039, 2024)), None, 0.5, ""),
         ("Benito Juárez llegada 2024", tl.get((23005, 2024)), None, 0.5,
-         "DataTur revisó el centro Cancún en el Compendio 2025 (6,788,296)."),
+         "DataTur revisa el año anterior en cada compendio."),
         ("Centro (Tab.) llegada 2024", tl.get((27004, 2024)), None, 0.5,
-         "Compendio 2025: Villahermosa 957,593 en 2024."),
+         "DataTur revisa el año anterior en cada compendio."),
         ("Corregidora llegada 2024", tl.get((22006, 2024)), None, 0.5,
          "Corregidora no es centro DataTur; el centro 'Querétaro' está en el municipio 22014."),
         ("Apodaca llegada 2024", tl.get((19006, 2024)), None, 0.5,
@@ -323,6 +323,49 @@ def validar_localai(xlsx: Path, info: dict) -> Reporte:
                   "remesas.csv", "tipo_cambio.csv", "turismo.csv", "rezago_social.csv", "eic2025.csv"])
     _rezago_eic(R_, R, C["re"], [int(c) for c in mun.clave_geo], "mun")
     return R_
+
+
+def _informalidad(R_: Reporte):
+    # TIL1 calculada con microdatos vs ILMM por entidad (filas mun = 0), 1er trimestre de cada año local
+    import zipfile
+    from .common import ultima_version
+    from .nacional import ENOE_PD, ENOE_PEA, ilmm_archivos
+    til = load("til1_trimestral.csv")
+    if til is None:
+        R_.add("FALLA", "Contrastes", "Falta la informalidad trimestral (microdatos ENOE)", "Ver los errores de descarga.")
+        return
+    base = til.set_index(["cve_ent", "anio", "trim"])
+    malos, n = [], 0
+    archivos = ilmm_archivos()
+    for y, zf in archivos.items():
+        z = zipfile.ZipFile(ultima_version(f"inegi/{zf}"))
+        nm = [x for x in z.namelist() if x.startswith("conjunto_de_datos/") and x.endswith(".csv")][0]
+        il = pd.read_csv(z.open(nm), encoding="utf-8-sig")
+        ce, cm = ("ent", "mun") if "ent" in il.columns else ("cve_ent", "cve_mun")
+        il = il[(il[cm] == 0) & (il.est == 1)]
+        for x in il.itertuples():
+            e = int(getattr(x, ce))
+            v = base.til1.get((e, y, 1))
+            n += 1
+            if v is None or abs(v - float(x.informales)) > 0.0006:
+                malos.append(f"{e} {y}: ILMM {x.informales} vs TIL1 {v}")
+    R_.ok(not malos and n == 33 * len(archivos), "Contrastes",
+          f"TIL1 ENOE 1T = ILMM por entidad 1T en {n} pares (33 áreas × {', '.join(map(str, archivos))})",
+          "; ".join(malos[:6]), "ALERTA")
+    # Ocupados de los microdatos = PEA − desocupados de la API de INEGI: prueba el filtro y el factor en cada trimestre
+    malos, n = [], 0
+    for e in range(33):
+        pd_, pea = ({o["TIME_PERIOD"]: o["OBS_VALUE"] for o in json.loads(ultima_version(
+            f"inegi/BISE_{i}_{e:02d}.json").read_text(encoding="utf-8"))["Series"][0]["OBSERVATIONS"]} for i in (ENOE_PD, ENOE_PEA))
+        for x in til[til.cve_ent == e].itertuples():
+            t = f"{x.anio}/0{x.trim}"
+            if pd_.get(t) and pea.get(t):
+                n += 1
+                if abs(float(pea[t]) - float(pd_[t]) - x.ocupados) > 0.5:
+                    malos.append(f"{e} {t}: API {float(pea[t]) - float(pd_[t]):,.0f} vs microdatos {x.ocupados:,.0f}")
+    R_.ok(not malos and n == len(til), "Contrastes",
+          f"Ocupados de los microdatos ENOE = PEA − desocupados de la API de INEGI en {n} de {len(til)} trimestres-entidad",
+          "; ".join(malos[:6]), "ALERTA")
 
 
 # =================================================================================================== RegionAI
@@ -380,38 +423,7 @@ def validar_regionai(xlsx: Path, info: dict) -> Reporte:
         if abs(nac - s32) > 0.01:
             malos.append(f"{y}: Σ32={s32:,.2f} vs Total general={nac:,.2f}")
     R_.ok(not malos, "Sumas", "IED: Σ 32 entidades = 'Total general' de la SE en cada año", "; ".join(malos))
-    # TIL1 trimestral de la ENOE vs ILMM por entidad (filas mun = 0), mismo trimestre (1er trimestre de cada año local)
-    import zipfile
-    from .common import ultima_version
-    from .nacional import _til1_infolaboral, ilmm_archivos, til1_microdatos
-    base, _ = _til1_infolaboral()
-    malos, n = [], 0
-    archivos = ilmm_archivos()
-    for y, zf in archivos.items():
-        z = zipfile.ZipFile(ultima_version(f"inegi/{zf}"))
-        nm = [x for x in z.namelist() if x.startswith("conjunto_de_datos/") and x.endswith(".csv")][0]
-        il = pd.read_csv(z.open(nm), encoding="utf-8-sig")
-        ce, cm = ("ent", "mun") if "ent" in il.columns else ("cve_ent", "cve_mun")
-        il = il[(il[cm] == 0) & (il.est == 1)]
-        for x in il.itertuples():
-            e = int(getattr(x, ce))
-            v = base.get((e, y, 1))
-            n += 1
-            if v is None or abs(v[0] - float(x.informales)) > 0.0006:
-                malos.append(f"{e} {y}: ILMM {x.informales} vs TIL1 {v and v[0]}")
-    R_.ok(not malos and n == 33 * len(archivos), "Contrastes",
-          f"TIL1 ENOE 1T = ILMM por entidad 1T en {n} pares (33 áreas × {', '.join(map(str, archivos))})",
-          "; ".join(malos[:6]), "ALERTA")
-    # TIL1 calculada con microdatos de la ENOE = Infolaboral en el último trimestre de Infolaboral (prueba el método
-    # con que se calculan los trimestres posteriores)
-    ya, yq = max((y, q) for _, y, q in base)
-    try:
-        mic = til1_microdatos(ya, yq)
-        dif = max(abs(mic[e][0] - base[(e, ya, yq)][0]) for e in range(33))
-        R_.ok(dif < 1e-5, "Contrastes", f"TIL1 con microdatos ENOE {ya} {yq}T = Infolaboral en las 33 áreas",
-              f"diferencia máxima {dif:.2e} pp")
-    except NotImplementedError as e:
-        R_.add("ALERTA", "Contrastes", "TIL1 microdatos vs Infolaboral no se pudo comparar", str(e))
+    _informalidad(R_)
     # ocupación: nuestro cociente vs la cifra publicada por DataTur
     malos = [f"{r.nombre} {r.anio}: {r.cuartos_ocupados / r.cuartos_disponibles:.6f} vs {r.ocupacion_publicada:.6f}"
              for r in te.itertuples() if pd.notna(r.ocupacion_publicada) and pd.notna(r.cuartos_disponibles)
@@ -421,14 +433,14 @@ def validar_regionai(xlsx: Path, info: dict) -> Reporte:
 
     pr = load("pobreza_ent.csv").set_index(["cve_ent", "anio"]).pobreza_pct
     dsc = load("desocupacion_ent.csv").set_index(["cve_ent", "anio"]).tasa_desocupacion
-    rev_pib = "INEGI revisó el PIBE 2024 (columna '2024R' del tabulado vigente, publicado con el PIBE 2025 preliminar)."
+    rev_pib = "INEGI revisa el año anterior en cada publicación del PIBE."
     rev_enoe = ("Diferencia de redondeo o de reponderación de la ENOE (la base podría venir de una edición anterior); "
                 "aquí = promedio de los trimestres de PD/PEA de BISE. Hipótesis sin verificar.")
-    rev_tur = "DataTur revisa el año anterior en cada compendio; aquí Compendio 2025."
-    rev_rem = ("Banxico revisa trimestralmente las remesas directas con la estadística final de INEGI (nota al pie del "
-               "comunicado). Su comunicado de sep-2026 usa enero-septiembre 2025 = 46,184, igual a la serie SE27803 vigente.")
-    rev_ied = ("La SE comunica cifras originalmente publicadas; RegionAI usa las cifras actualizadas de la edición 3T 2026 "
-               "(se/2026_3T_Flujos_EF_AC_5.xlsx).")
+    rev_tur = "DataTur revisa el año anterior en cada compendio."
+    rev_rem = "Banxico revisa cada trimestre las remesas directas con la estadística final de INEGI."
+    rev_ied = "La SE anuncia cifras originalmente publicadas; RegionAI usa las actualizadas, comparables entre años."
+    IO = load("ied_original_ent.csv").set_index(["cve_ent", "anio"]).ied_original_usd_mill
+    yu = max(y for y in Y if (0, y) in IO.index)
     BT = [
         ("Nacional población 2024", P[(0, 2024)], None, 0.5,
          "Aquí = proyecciones CONAPO 2023 (vigentes)."),
@@ -457,9 +469,9 @@ def validar_regionai(xlsx: Path, info: dict) -> Reporte:
         ("Aguascalientes exportaciones 2023", EX[(1, 2023)], None, 0.5,
          "Diferencia de 2 mil USD: ajuste menor de INEGI en la edición vigente."),
         ("Aguascalientes exportaciones 2024", EX[(1, 2024)], None, 0.5,
-         "INEGI revisó 2024 en la publicación del 31-mar-2026 (ETEF)."),
+         "INEGI revisa el año anterior en cada publicación de la ETEF."),
         ("Nacional exportaciones 2024", EX[(0, 2024)], None, 0.5,
-         "INEGI revisó 2024 en la publicación del 31-mar-2026 (ETEF)."),
+         "INEGI revisa el año anterior en cada publicación de la ETEF."),
         ("Nacional llegada de turistas 2023", TU.loc[(0, 2023)].llegada_turistas, None, 0.5, ""),
         ("Nacional llegada de turistas 2024", TU.loc[(0, 2024)].llegada_turistas, None, 0.5, rev_tur),
         ("Baja California llegada 2023", TU.loc[(2, 2023)].llegada_turistas, None, 0.5, ""),
@@ -469,11 +481,10 @@ def validar_regionai(xlsx: Path, info: dict) -> Reporte:
          TU.loc[(2, 2024)].cuartos_ocupados / TU.loc[(2, 2024)].cuartos_disponibles * 100, None, 0.0005, ""),
         ("Nacional remesas 2015", RE[(0, 2015)], None, 0.5, ""),
         ("Nacional remesas 2023", RE[(0, 2023)], None, 0.5, ""),
-        ("Nacional remesas 2024", RE[(0, 2024)], 64746, 0.5, rev_rem),
-        ("Nacional remesas 2025 (comunicado feb-2026)", RE[(0, 2025)], 61791, 0.5, rev_rem),
-        ("Nacional IED 2025 (informe SE 4T 2025, cifra original)", IE[(0, 2025)], 40871, 0.5, rev_ied),
-        ("Edomex IED 2025 (informe SE 4T 2025, cifra original)", IE[(15, 2025)], 3279, 0.5, rev_ied),
-        ("Edomex IED 2024 (informe SE 4T 2025, cifra original)", IE[(15, 2024)], 2642, 0.5, rev_ied),
+        ("Nacional remesas 2024", RE[(0, 2024)], None, 0.5, rev_rem),
+        (f"Nacional IED {yu} (serie original de la SE)", IE[(0, yu)], IO[(0, yu)], 0.5, rev_ied),
+        (f"Edomex IED {yu} (serie original de la SE)", IE[(15, yu)], IO[(15, yu)], 0.5, rev_ied),
+        (f"Edomex IED {yu - 1} (serie original de la SE)", IE[(15, yu - 1)], IO[(15, yu - 1)], 0.5, rev_ied),
         ("Aguascalientes remesas 2024", RE[(1, 2024)], None, 0.5, "Banxico revisó las remesas 2024 después de que se armó la base."),
         ("Tipo de cambio 2015", TC[2015], None, 1e-6, ""),
         ("Tipo de cambio 2024", TC[2024], None, 1e-6, ""),

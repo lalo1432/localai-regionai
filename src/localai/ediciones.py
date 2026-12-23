@@ -7,14 +7,13 @@ estas otras publican un archivo nuevo con otro nombre, así que hay que descubri
     'AAAA_nT_Flujos_EF_AC_<n>.xlsx' (cifras actualizadas) y 'AAAA_nT_Flujos_EF_OR_<n>A.xlsx' (originalmente
     publicadas, 2018 en adelante). Se toma el (año, trimestre) más alto de cada uno.
   - INEGI, ENOE microdatos: https://www.inegi.org.mx/contenidos/programas/enoe/15ymas/microdatos/enoe_AAAA_trimN_csv.zip
-    (2022-2023 llevan el prefijo enoe_n_). Si el trimestre no existe, el servidor contesta 200 con una página HTML
+    (2020 3T a 2022 4T llevan el prefijo enoe_n_; hasta 2020 1T el nombre es AAAAtrimN_csv.zip). Si el trimestre no existe, el servidor contesta 200 con una página HTML
     'Página no encontrada', así que la prueba es leer los primeros bytes: 'PK' = ZIP publicado.
   - INEGI, ILMM: .../ilmm/datosabiertos/conjunto_de_datos_ilmm_AAAA_1t_csv.zip, una edición por año (1er trimestre).
   - SECTUR DataTur, Compendio Estadístico: .../Documentoscompartidos/compendio/CETMAAAA.zip, uno por año.
   - INEGI, Pobreza multidimensional por entidad: .../desarrollosocial/pm/tabulados/pm_ef_AAAA.xlsx (bienal).
 
-El resultado se guarda en data/ediciones.json. `NOTAS_REDACTADAS_PARA` es la combinación de ediciones con la que se
-escribieron a mano las pestañas Notas y explicacion_alertas_*.md: si la vigente es otra, el libro lo advierte.
+El resultado se guarda en data/ediciones.json. DEFAULT es solo el punto de partida de la búsqueda (direcciones, no datos).
 """
 from __future__ import annotations
 
@@ -32,7 +31,7 @@ ILMM_BASE = "https://www.inegi.org.mx/contenidos/programas/ilmm/datosabiertos/"
 CETM_BASE = "https://www.datatur.sectur.gob.mx/Documentoscompartidos/compendio/"
 PM_BASE = "https://www.inegi.org.mx/contenidos/desarrollosocial/pm/tabulados/"
 
-# Ediciones con las que se trabajó y se redactaron las notas (2026-12-07/09).
+# Punto de partida de la búsqueda: ediciones verificadas el 2026-12-09.
 DEFAULT = {
     "ied_ac": {"anio": 2026, "trim": 3,
                "url": "https://www.gob.mx/cms/uploads/attachment/file/1118567/2026_3T_Flujos_EF_AC_5.xlsx"},
@@ -44,8 +43,6 @@ DEFAULT = {
     "cetm": {"anio": 2025, "url": CETM_BASE + "CETM2025.zip"},
     "pm": {"anio": 2024, "url": PM_BASE + "pm_ef_2024.xlsx"},
 }
-CLAVES_NOTAS = ("ied_ac", "ied_or", "cetm", "pm")
-NOTAS_REDACTADAS_PARA = {k: DEFAULT[k]["url"] for k in CLAVES_NOTAS}
 
 
 def cargar() -> dict:
@@ -81,8 +78,12 @@ def existe(url: str) -> bool:
 
 
 def enoe_url(anio: int, trim: int) -> str | None:
-    for pref in ("enoe_", "enoe_n_"):
-        u = f"{ENOE_BASE}{pref}{anio}_trim{trim}_csv.zip"
+    if (anio, trim) <= (2020, 1):
+        nombres = [f"{anio}trim{trim}_csv.zip"]
+    else:
+        nombres = [f"{pref}{anio}_trim{trim}_csv.zip" for pref in ("enoe_", "enoe_n_")]
+    for n in nombres:
+        u = ENOE_BASE + n
         if existe(u):
             return u
     return None
@@ -161,8 +162,3 @@ def descubrir(anios_local: list[int]) -> tuple[dict, list[str], list[str]]:
             err.append(f"{nombre}: {_mask(str(e))}")
     return d, nov, err
 
-
-def notas_desfasadas(d: dict | None = None) -> list[str]:
-    """Fuentes cuya edición vigente no es con la que se redactaron las notas a mano."""
-    d = d or cargar()
-    return [k for k in CLAVES_NOTAS if d[k]["url"] != NOTAS_REDACTADAS_PARA[k]]

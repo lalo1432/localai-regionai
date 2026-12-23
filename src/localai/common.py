@@ -121,16 +121,24 @@ def es_html(b: bytes) -> bool:
 
 
 def fetch(url: str, headers: dict | None = None, timeout: int = 180) -> bytes:
+    import time
+
     import requests
 
-    try:
-        r = requests.get(url, headers={**UA, **(headers or {})}, timeout=timeout)
-        r.raise_for_status()
-    except requests.RequestException as e:
-        # El mensaje de requests trae la URL completa (con el token de INEGI en la ruta): se enmascara y se corta la
-        # cadena de excepciones para que el original no aparezca en el traceback.
-        raise RuntimeError(f"Descarga fallida ({type(e).__name__}): {_mask(str(e))}") from None
-    return r.content
+    for intento in range(3):         # reintenta si se corta la conexión o falla el servidor (5xx); no si rechaza (4xx)
+        try:
+            r = requests.get(url, headers={**UA, **(headers or {})}, timeout=timeout)
+            r.raise_for_status()
+            return r.content
+        except requests.RequestException as e:
+            # El mensaje de requests trae la URL completa (con el token de INEGI en la ruta): se enmascara y se corta la
+            # cadena de excepciones para que el original no aparezca en el traceback.
+            error = f"Descarga fallida ({type(e).__name__}): {_mask(str(e))}"
+            if e.response is not None and e.response.status_code < 500:
+                break
+        if intento < 2:
+            time.sleep(5 * (intento + 1))
+    raise RuntimeError(error)
 
 
 def huella(content: bytes, suffix: str) -> str:
