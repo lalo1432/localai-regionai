@@ -51,11 +51,48 @@ def test_huella_binaria_y_json_invalido():
     assert common.huella(b"no es json", ".json") == common.huella(b"no es json", ".json")
 
 
-def test_notas_desfasadas():
+def test_primera_corrida_sin_manifiesto(raw):
+    """El repositorio no trae descargas: la revisión no debe fallar cuando todavía no hay MANIFEST.csv."""
+    from localai import actualizacion
+
+    actualizacion.MANIFEST = common.MANIFEST
+    assert actualizacion.refrescar() == ([], [])
+
+
+def test_nombres_enoe(monkeypatch):
     from localai import ediciones
 
-    d = ediciones.cargar()
-    d = {**d, **ediciones.DEFAULT}
-    assert ediciones.notas_desfasadas(d) == []
-    d["ied_ac"] = {"anio": 2026, "trim": 4, "url": "https://x/2026_4T_Flujos_EF_AC_5.xlsx"}
-    assert ediciones.notas_desfasadas(d) == ["ied_ac"]
+    pub = {"2019trim4_csv.zip", "2020trim1_csv.zip", "enoe_n_2021_trim2_csv.zip", "enoe_2024_trim2_csv.zip"}
+    monkeypatch.setattr(ediciones, "existe", lambda u: u.rsplit("/", 1)[1] in pub)
+    for t, n in {(2019, 4): "2019trim4_csv.zip", (2020, 1): "2020trim1_csv.zip", (2021, 2): "enoe_n_2021_trim2_csv.zip",
+                 (2024, 2): "enoe_2024_trim2_csv.zip"}.items():
+        assert ediciones.enoe_url(*t).endswith("/" + n)
+    assert ediciones.enoe_url(2020, 2) is None
+
+
+def test_reintenta_si_quedo_incompleto(tmp_path, monkeypatch):
+    from localai import actualizacion as a
+
+    monkeypatch.setattr(a, "BITACORA", tmp_path / "b.csv")
+    assert not a._quedo_incompleto()
+    a._bitacora([{"tipo": "armado", "fuente": "", "detalle": ""}, {"tipo": "error_fuente", "fuente": "x", "detalle": ""}])
+    assert a._quedo_incompleto()
+    a._bitacora([{"tipo": "armado", "fuente": "", "detalle": ""}])
+    assert not a._quedo_incompleto()
+
+
+def test_fetch_reintenta_y_no_muestra_token(monkeypatch):
+    import requests
+    import time
+
+    n = []
+
+    def falla(*a, **k):
+        n.append(1)
+        raise requests.ConnectionError("https://x/app/api/indicadores/00000000-0000-0000-0000-000000000000?type=json")
+
+    monkeypatch.setattr(requests, "get", falla)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    with pytest.raises(RuntimeError) as e:
+        common.fetch("https://x")
+    assert len(n) == 3 and "0000-0000" not in str(e.value)
