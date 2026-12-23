@@ -1,0 +1,100 @@
+# LocalAI_DB y RegionAI_DB: actualización automática
+
+Descarga las fuentes oficiales (INEGI, CONAPO, CONEVAL, Banxico, SE y SECTUR) y arma dos Excel con fórmulas:
+
+- `output/LocalAI_DB_2025.xlsx`: los 89 municipios.
+- `output/RegionAI_DB_2025.xlsx`: las 32 entidades más el Nacional, 2015–2025.
+
+Los dos traen la pestaña **Rezago Social y EIC 2025** (INEGI): índice, grado y lugar de rezago social, sus 11 indicadores y 16
+indicadores de la Encuesta Intercensal 2025. El color marca los datos que INEGI califica con precisión moderada o baja.
+
+Cada dato tiene su archivo crudo, URL, fecha y SHA256 (pestaña Fuentes) y su ubicación exacta (lineage).
+
+**Este repositorio no contiene tokens.** Cada quien pone los suyos en su computadora.
+
+## 1. Instalar, una sola vez (Windows)
+
+1. En GitHub: **Code > Download ZIP**. Descomprímelo en una carpeta tuya, por ejemplo `Documentos\localai`. No hace falta
+   instalar git. Evita OneDrive si sincroniza mucho: la primera corrida baja unos 500 MB.
+2. Instala las librerías. En la carpeta donde está `actualizar.py`, escribe `cmd` en la barra de direcciones del
+   Explorador, presiona Enter y corre:
+   ```
+   py -m pip install -r requirements.txt
+   ```
+   Si `py` no existe, usa `python`. Si la red bloquea `pip`, pide a TI que instale esas librerías.
+3. Abre `actualizar.py` en IDLE y presiona **F5**. La primera vez crea el archivo `.env` y lo abre en el Bloc de notas.
+4. Pega tus dos tokens, sin comillas, guarda y presiona **F5** otra vez. No hace falta ningún otro token:
+   - INEGI: https://www.inegi.org.mx/app/desarrolladores/generatoken/Usuarios/token_Verify
+   - Banxico: https://www.banxico.org.mx/SieAPIRest/service/v1/token
+
+`.env` se queda en tu carpeta: git lo ignora, y los tokens no se escriben en el Excel, el manifiesto ni los logs.
+
+## 2. Correrlo
+
+Tienes tres formas:
+
+- **IDLE**: File > Open > `actualizar.py`, luego **F5**.
+- **Botón**: doble clic en `ACTUALIZAR.bat`.
+- **Automático**: abre `programar_tarea.py` en IDLE y presiona F5, **una sola vez**.
+  - Crea una tarea de Windows que revisa todos los días a las 08:00. Si la laptop estaba apagada, la corre al encenderla.
+  - Para cambiar la hora o borrar la tarea, edita `HORA` o `ACCION` al inicio del archivo y vuelve a correrlo.
+  - Si TI bloquea el Programador de tareas, crea un flujo programado en **Power Automate Desktop** que ejecute `ACTUALIZAR.bat`.
+
+La primera corrida descarga todo y tarda varios minutos. Después, cada revisión toma menos de un minuto y **solo
+rearma los libros si alguna fuente publicó algo nuevo**.
+
+Para rearmar aunque no haya novedades, cambia `MODO = "forzar"` al inicio de `actualizar.py`, o ejecuta
+`ACTUALIZAR.bat --modo forzar`.
+
+## 3. Cómo se detecta la información nueva
+
+| Fuente | Cómo |
+|---|---|
+| Banxico SIE (tipo de cambio, remesas) e INEGI BISE (ENOE) | Se vuelven a pedir por API y se compara la huella SHA256. Banxico devuelve las series en distinto orden en cada consulta, así que la comparación ignora el orden. |
+| INEGI PIBE y ETEF (exportaciones) | La URL es fija y se compara el SHA256 del archivo. |
+| SE, IED por entidad | Se lee la página de la SE y se toma el trimestre más reciente (`AAAA_nT_Flujos_EF_AC_*.xlsx`). |
+| ENOE (informalidad TIL1) | Se prueba si INEGI ya publicó el trimestre siguiente de microdatos. Para cada trimestre nuevo, la TIL1 se calcula con los microdatos; con el 3T 2026 da exactamente lo mismo que Infolaboral. |
+| ILMM, Compendio DataTur, Pobreza INEGI | Se prueba si ya existe el archivo del año siguiente. |
+| INEGI Rezago Social 2025 | La URL es fija y se compara el SHA256 del archivo. |
+| CONAPO, Censos Económicos 2024, EIC 2025, IMM 2020, CONEVAL 2020 | Son fijos. Su siguiente edición necesita una decisión metodológica, así que no se cambian solos. |
+
+Cuando un archivo cambia, la versión anterior **no se borra**: la nueva se guarda como `nombre__AAAAMMDD.ext` y se
+registra en `data/raw/MANIFEST.csv`. Además:
+
+- Los libros anteriores se copian a `output/historico/`.
+- La pestaña **Actualización** de cada libro muestra la edición vigente de cada fuente y la bitácora.
+
+**Año nuevo.** Cuando INEGI publique el PIBE de 2026, la revisión lo avisa. Para agregarlo, añade 2026 a
+`nacional.anios_regionai` y a `nacional.anios_local` en `config.yaml` y vuelve a correr. No se agrega solo porque cambia
+la estructura de los libros.
+
+**Notas.** La pestaña Notas y `explicacion_alertas_*.md` se escribieron a mano para las ediciones de diciembre de
+2026. Si cambia una edición, la pestaña Actualización lo marca en rojo: los números son los vigentes, pero esos textos
+hay que revisarlos antes de entregar.
+
+## 4. Data México
+
+La API sigue disponible en `https://www.economia.gob.mx/apidatamexico/tesseract`; el dominio anterior
+`api.datamexico.org` ya no funciona. No pide token. El módulo `src/localai/datamexico.py` trae funciones listas:
+`cubos()`, `consulta(...)` y `contraste_til1()`.
+
+No se usa como insumo, por tres razones:
+
+- Va atrasada: la IED por entidad llega solo a 2024 4T.
+- Repite datos de INEGI, Banxico y la SE.
+- Su informalidad difiere de la de INEGI en 2010–2021 (hasta 2 pp), porque INEGI reponderó esa parte de la serie.
+
+Sirve como contraste y para explorar. Ejemplo en IDLE:
+
+```python
+import sys; sys.path.insert(0, "src")
+from localai import datamexico as dm
+dm.consulta("fdi_2_state_investment", ["Quarter"], "Investment", State=15).tail()
+```
+
+## 5. Si algo falla
+
+- **El sitio no responde** (por ejemplo, DataTur): se reporta y las demás fuentes se revisan igual. Se reintenta en la siguiente corrida.
+- **Error de certificado SSL** en la red de la empresa: instala `truststore` (ya viene en `requirements.txt`). El script lo activa solo.
+- **Logs de la tarea automática**: están en `output/logs/`.
+- **Validación**: el resultado está en `output/VALIDACION_LocalAI.md` y `output/VALIDACION_RegionAI.md`. Antes de entregar no debe haber ninguna FALLA. La FALLA de IMSS en LocalAI es conocida, porque esa fuente está pospuesta.

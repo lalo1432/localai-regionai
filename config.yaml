@@ -1,0 +1,190 @@
+# Configuración de la actualización de LocalAI_DB (municipios del Estado de México)
+# Todo número que no venga de una fuente descargada debe estar aquí y documentado.
+
+proyecto: LocalAI_DB Estado de México, actualización 2025
+estado:
+  clave: "15"
+  nombre: "Estado de México"
+  sufijo_nombre: " EM, Municipio de"      # convención de la base original: "Acolman EM, Municipio de"
+  sufijo_empleo: " EM"                    # convención de la pestaña Empleo Salario: "Acolman EM"
+
+anios:
+  poblacion: [2020, 2021, 2022, 2023, 2024, 2025]
+  tmac_poblacion: [2021, 2025]            # la base original calcula TMAC (21-25)
+  pib: [2020, 2021, 2022, 2023, 2024, 2025]
+  ultimo: 2025                            # año de PIBM per cápita, USD, tipo de cambio, remesas, ILMM, turismo
+  imss: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+  censo_economico: 2023                   # Censos Económicos 2024 (año de referencia 2023)
+
+# Decisiones abiertas (ya resueltas):
+decisiones:
+  poblacion_fuente: conapo                # conapo | eic2025. DECIDIDO por el responsable el 2026-12-07: conapo (2020-2025),
+                                          # con la EIC 2025 solo como contraste. Primero eligió eic2025 y lo cambió al saber que la
+                                          # EIC estima población en viviendas particulares habitadas, levantada del 6-oct al
+                                          # 14-nov-2025, con CV de 3 a 13 % en los 33 municipios y saltos de -12 % a +22 % vs CONAPO.
+  imss_mes: 12                            # mes de corte de cada año (diciembre). Confirmar contra la base actual (back-test).
+  municipio_33: 15120                     # Zumpango.
+
+# Municipios de la base. Nombres con la ortografía de la base original (no corregir acentos: sirven para empatar).
+municipios:
+  - [15002, "Acolman"]
+  - [15011, "Atenco"]
+  - [15013, "Atizapan de Zaragoza"]
+  - [15014, "Atlacomulco"]
+  - [15019, "Capulhuac"]
+  - [15025, "Chalco"]
+  - [15028, "Chiautla"]
+  - [15029, "Chicoloapan de Juarez"]
+  - [15020, "Coacalco de Berriozabal"]
+  - [15033, "Ecatepec de Morelos"]
+  - [15037, "Huixquilucan"]
+  - [15045, "Jilotepec"]
+  - [15049, "Joquicingo"]
+  - [15050, "Juchitepec"]
+  - [15053, "Melchor Ocampo"]
+  - [15054, "Metepec"]
+  - [15057, "Naucalpan de Juárez"]
+  - [15058, "Nezahualcoyotl"]
+  - [15060, "Nicolás Romero"]
+  - [15072, "Rayon"]
+  - [15081, "Tecamac"]
+  - [15084, "Temascalapa"]
+  - [15090, "Tenango del Valle"]
+  - [15091, "Teoloyucan"]
+  - [15099, "Texcoco"]
+  - [15101, "Tianguistenco"]
+  - [15104, "Tlalnepantla de Baz"]
+  - [15108, "Tultepec"]
+  - [15109, "Tultitlan"]
+  - [15110, "Valle de Bravo"]
+  - [15122, "Valle de Chalco Solidaridad"]
+  - [15118, "Zinacantepec"]
+  - [15120, "Zumpango"]                   # municipio 33; clave a validar por nombre contra el catálogo de cada fuente
+
+# Series y fuentes conocidas. Las marcadas VERIFICAR deben confirmarse antes de usarse.
+fuentes:
+  banxico_fix_serie: SF43718              # Tipo de cambio FIX. Promedio anual = media de observaciones diarias del año.
+  banxico_api_base: https://www.banxico.org.mx/SieAPIRest/service/v1
+  banxico_remesas_cuadro: CE166           # Ingresos por remesas por municipio (trimestral). Verificado 2026-12-07:
+                                          # Edomex = SE29680, municipios SE41517..SE41641 + SE41642 'No identificado'.
+  inegi_api_base: https://www.inegi.org.mx/app/api/indicadores/desarrolladores/jsonxml
+  coneval_pobreza_2020_zip: https://www.coneval.org.mx/Medicion/Documents/Pobreza_municipal/2020/Concentrado_indicadores_de_pobreza_2020.zip
+  # Las demás (CONAPO, CE 2024, PIBE, ILMM, EIC 2025, IMSS, DataTur, marginación) se localizan en el paso de descubrimiento.
+
+# Cifras publicadas usadas SOLO como contraste en validaciones (no como insumo):
+contrastes:
+  vacb_estatal_2023_mxn_mill: 1160674     # INEGI, CE 2024, comunicado 94/25 (Estado de México)
+  ue_estatal_2023: 749365                 # idem
+  pibe_corrientes_2024_mxn_mill: 3052583  # INEGI, PIBE 2024, reporte de resultados 69/25 (Estado de México)
+  pibe_real_var_2025_pct: 0.5             # INEGI, PIBE 2025 (preliminar, 7-dic-2026), según prensa. Verificado 2026-12-07 contra el
+                                          # tabulado oficial PIBE_2.xlsx (bloque variación real, fila 'México', col. X '2025P'): 0.5498 %.
+  fix_promedio_2024: 18.3263              # CEFP con datos de Banxico
+
+tolerancias:
+  reproduccion_excel: 1.0e-6              # diferencia relativa máxima entre fórmula de Excel y recálculo en Python
+  contraste_publicado_pct: 0.5            # % de diferencia aceptable contra cifras publicadas
+  suma_municipios_vs_estado_pct: 0.5
+  poblacion_conapo_vs_eic_pct: 5.0        # solo alerta
+
+# ---------------------------------------------------------------------------------------------------------------
+# LocalAI nacional y RegionAI
+# Decisiones: la lista son exactamente estos 89 municipios; IED por entidad de la Secretaría de
+# Economía se acepta como fuente oficial; RegionAI con años 2015-2025 en columnas.
+nacional:
+  anios_regionai: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+  anios_local: [2024, 2025]                # indicadores con columna 2024 y 2025 en LocalAI
+  # Tipo de cambio de LocalAI nacional y RegionAI. SF60653 = FIX por fecha de liquidación (todos los días naturales);
+  # es la serie elegida. SF43718 (FIX por fecha de determinación, días hábiles) es el que usa el libro del Edomex y el
+  # CEFP (2024 = 18.3263).
+  tc_serie: SF60653
+  # [clave INEGI, nombre como en la base (columna Municipio), estado como en la base].
+  municipios:
+    - [15002, "Acolman EM, Municipio de", "Estado de México"]
+    - [25001, "Ahome SIN, Municipio de", "Sinaloa"]
+    - [28003, "Altamira TAMPS, Municipio de", "Tamaulipas"]
+    - [19006, "Apodaca NL, Municipio de", "Nuevo León"]
+    - [15011, "Atenco EM, Municipio de", "Estado de México"]
+    - [15013, "Atizapan de Zaragoza EM, Municipio de", "Estado de México"]
+    - [15014, "Atlacomulco EM, Municipio de", "Estado de México"]
+    - [23010, "Bacalar QR, Municipio De", "Quintana Roo"]
+    - [23005, "Benito Juarez QR, Municipio de (Cancun)", "Quintana Roo"]
+    - [26018, "Cajeme SON, Municipio de", "Sonora"]
+    - [4002, "Campeche CAM, Municipio de", "Campeche"]
+    - [15019, "Capulhuac EM, Municipio de", "Estado de México"]
+    - [11007, "Celaya GTO, Municipio de", "Guanajuato"]
+    - [27004, "Centro TAB, Municipio de", "Tabasco"]
+    - [15025, "Chalco EM, Municipio de", "Estado de México"]
+    - [15028, "Chiautla EM, Municipio de", "Estado de México"]
+    - [15029, "Chicoloapan de Juarez EM, Municipio de", "Estado de México"]
+    - [8019, "Chihuahua CHIH, Municipio de", "Chihuahua"]
+    - [15020, "Coacalco de Berriozabal EM, Municipio de", "Estado de México"]
+    - [30039, "Coatzacoalcos VER, Municipio de", "Veracruz"]
+    - [22006, "Corregidora QRO, Municipio de", "Querétaro"]
+    - [23001, "Cozumel QR, Municipio de", "Quintana Roo"]
+    - [25006, "Culiacan SIN, Municipio de", "Sinaloa"]
+    - [10005, "Durango DGO, Municipio de", "Durango"]
+    - [15033, "Ecatepec de Morelos EM, Municipio de", "Estado de México"]
+    - [22011, "El Marques QRO, Municipio de", "Querétaro"]
+    - [19018, "Garcia NL, Municipio de", "Nuevo León"]
+    - [19021, "General Escobedo NL, Municipio de", "Nuevo León"]
+    - [10007, "Gomez Palacio DGO, Municipio de", "Durango"]
+    - [14039, "Guadalajara JAL, Municipio de", "Jalisco"]
+    - [19026, "Guadalupe NL, Municipio de", "Nuevo León"]
+    - [32017, "Guadalupe ZAC, Municipio de", "Zacatecas"]
+    - [11015, "Guanajuato, Municipio de", "Guanajuato"]
+    - [25011, "Guasave SIN, Municipio de", "Sinaloa"]
+    - [26029, "Guaymas SON, Municipio de", "Sonora"]
+    - [26030, "Hermosillo SON, Municipio de", "Sonora"]
+    - [15037, "Huixquilucan EM, Municipio de", "Estado de México"]
+    - [11017, "Irapuato GTO, Municipio de", "Guanajuato"]
+    - [15045, "Jilotepec EM, Municipio de", "Estado de México"]
+    - [15049, "Joquicingo EM, Municipio de", "Estado de México"]
+    - [15050, "Juchitepec EM, Municipio de", "Estado de México"]
+    - [3003, "La Paz BCS, Municipio de", "Baja California Sur"]
+    - [3008, "Los Cabos BCS, Municipio de", "Baja California Sur"]
+    - [25012, "Mazatlan SIN, Municipio de", "Sinaloa"]
+    - [15053, "Melchor Ocampo EM, Municipio de", "Estado de México"]
+    - [15054, "Metepec EM, Municipio de", "Estado de México"]
+    - [2002, "Mexicali BC, Municipio de", "Baja California"]
+    - [16053, "Morelia MICH, Municipio de", "Michoacán"]
+    - [28022, "Municipio de Matamoros, Tamps", "Tamaulipas"]
+    - [15057, "Naucalpan de Juárez EM, Municipio de", "Estado de México"]
+    - [15058, "Nezahualcoyotl EM, Municipio de", "Estado de México"]
+    - [15060, "Nicolás Romero EM, Municipio de", "Estado de México"]
+    - [26043, "Nogales SON, Municipio de", "Sonora"]
+    - [28027, "Nuevo Laredo TAMPS, Municipio de", "Tamaulipas"]
+    - [23004, "Othon P. Blanco QR, Municipio de", "Quintana Roo"]
+    - [5025, "Piedras Negras COAH, Municipio de", "Coahuila"]
+    - [23008, "Playa del Carmen QR, Municipio de", "Quintana Roo"]
+    - [2005, "Playas de Rosarito BC, Municipio de", "Baja California"]
+    - [21114, "Puebla PUE, Municipio de", "Puebla"]
+    - [17017, "Puente de Ixtla MOR, Municipio de", "Morelos"]
+    - [22014, "Queretaro QRO, Municipio de", "Querétaro"]
+    - [15072, "Rayon EM, Municipio de", "Estado de México"]
+    - [5030, "Saltillo COAH, Municipio de", "Coahuila"]
+    - [22016, "San Juan del Rio QRO, Municipio de", "Querétaro"]
+    - [24028, "San Luis Potosi SLP, Municipio de", "San Luis Potosí"]
+    - [26055, "San Luis Rio Colorado SON, Municipio de", "Sonora"]
+    - [11003, "San Miguel de Allende GTO, Municipio de", "Guanajuato"]
+    - [19046, "San Nicolas de los Garza NL, Municipio de", "Nuevo León"]
+    - [19019, "San Pedro Garza Garcia NL, Municipio de", "Nuevo León"]
+    - [19048, "Santa Catarina NL, Municipio de", "Nuevo León"]
+    - [15081, "Tecamac EM, Municipio de", "Estado de México"]
+    - [15084, "Temascalapa EM, Municipio de", "Estado de México"]
+    - [15090, "Tenango del Valle EM, Municipio de", "Estado de México"]
+    - [15091, "Teoloyucan EM, Municipio de", "Estado de México"]
+    - [18017, "Tepic NAY, Municipio de", "Nayarit"]
+    - [15099, "Texcoco EM, Municipio de", "Estado de México"]
+    - [15101, "Tianguistenco EM, Municipio de", "Estado de México"]
+    - [2004, "Tijuana BC, Municipio de", "Baja California"]
+    - [14097, "Tlajomulco de Zuniga JAL, Municipio de", "Jalisco"]
+    - [15104, "Tlalnepantla de Baz EM, Municipio de", "Estado de México"]
+    - [14101, "Tonala JAL, Municipio de", "Jalisco"]
+    - [15108, "Tultepec EM, Municipio de", "Estado de México"]
+    - [15109, "Tultitlan EM, Municipio de", "Estado de México"]
+    - [15110, "Valle de Bravo EM, Municipio de", "Estado de México"]
+    - [15122, "Valle de Chalco Solidaridad EM, Municipio de", "Estado de México"]
+    - [32056, "Zacatecas ZAC, Municipio de", "Zacatecas"]
+    - [14120, "Zapopan JAL, Municipio de", "Jalisco"]
+    - [15118, "Zinacantepec EM, Municipio de", "Estado de México"]
+    - [15120, "Zumpango EM, Municipio de", "Estado de México"]

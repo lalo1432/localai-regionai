@@ -1,0 +1,3 @@
+# Sin conversión de fin de línea: los crudos conservan su SHA256 y el .bat su CRLF de Windows
+data/raw/** -text
+*.bat -text

@@ -1,0 +1,9 @@
+pandas>=2.0
+numpy
+openpyxl>=3.1
+pyyaml
+python-dotenv
+requests
+formulas>=1.2
+tabulate
+truststore; python_version >= "3.10"
