@@ -1,0 +1,33 @@
+cve_ent,entidad,region,capital,tipo_frontera,paises_frontera
+01,Aguascalientes,Centronorte,Aguascalientes,,
+02,Baja California,Noroeste,Mexicali,Norte,Estados Unidos
+03,Baja California Sur,Noroeste,La Paz,,
+04,Campeche,Sureste,San Francisco de Campeche,Sur,Guatemala; Belice
+05,Coahuila,Noreste,Saltillo,Norte,Estados Unidos
+06,Colima,Occidente,Colima,,
+07,Chiapas,Suroeste,Tuxtla Gutiérrez,Sur,Guatemala
+08,Chihuahua,Noroeste,Chihuahua,Norte,Estados Unidos
+09,Ciudad de México,Centrosur,No aplica,,
+10,Durango,Noroeste,Victoria de Durango,,
+11,Guanajuato,Centronorte,Guanajuato,,
+12,Guerrero,Suroeste,Chilpancingo de los Bravo,,
+13,Hidalgo,Oriente,Pachuca de Soto,,
+14,Jalisco,Occidente,Guadalajara,,
+15,Estado de México,Centrosur,Toluca de Lerdo,,
+16,Michoacán,Occidente,Morelia,,
+17,Morelos,Centrosur,Cuernavaca,,
+18,Nayarit,Occidente,Tepic,,
+19,Nuevo León,Noreste,Monterrey,Norte,Estados Unidos
+20,Oaxaca,Suroeste,Oaxaca de Juárez,,
+21,Puebla,Oriente,Heroica Puebla de Zaragoza,,
+22,Querétaro,Centronorte,Santiago de Querétaro,,
+23,Quintana Roo,Sureste,Chetumal,Sur,Belice
+24,San Luis Potosí,Centronorte,San Luis Potosí,,
+25,Sinaloa,Noroeste,Culiacán Rosales,,
+26,Sonora,Noroeste,Hermosillo,Norte,Estados Unidos
+27,Tabasco,Sureste,Villahermosa,Sur,Guatemala
+28,Tamaulipas,Noreste,Ciudad Victoria,Norte,Estados Unidos
+29,Tlaxcala,Oriente,Tlaxcala de Xicohténcatl,,
+30,Veracruz,Oriente,Xalapa-Enríquez,,
+31,Yucatán,Sureste,Mérida,,
+32,Zacatecas,Centronorte,Zacatecas,,
