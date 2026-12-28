@@ -141,6 +141,50 @@ def fetch(url: str, headers: dict | None = None, timeout: int = 180) -> bytes:
     raise RuntimeError(error)
 
 
+def fetch_gz(url: str, timeout: int = 180) -> tuple[bytes, str, int]:
+    """Para archivos de texto muy grandes: los pide comprimidos y devuelve (gzip, SHA256 del archivo original, bytes del
+    original). Si el servidor o el proxy de la empresa los entrega sin comprimir, se comprimen aquí. El original nunca se
+    carga completo en memoria (un CSV mensual del IMSS pesa casi 400 MB)."""
+    import gzip
+    import io
+    import time
+    import zlib
+
+    import requests
+    import urllib3
+
+    for intento in range(3):
+        try:
+            with requests.get(url, headers={**UA, "Accept-Encoding": "gzip"}, timeout=timeout, stream=True) as r:
+                r.raise_for_status()
+                buf = io.BytesIO()
+                if r.headers.get("Content-Encoding", "").lower() == "gzip":
+                    for b in r.raw.stream(1 << 20, decode_content=False):
+                        buf.write(b)
+                else:
+                    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as z:
+                        for b in r.iter_content(1 << 20):
+                            z.write(b)
+            h, n, inicio = hashlib.sha256(), 0, b""
+            buf.seek(0)
+            with gzip.GzipFile(fileobj=buf) as z:           # si la descarga se cortó, aquí falla la comprobación del gzip
+                while b := z.read(1 << 20):
+                    inicio = inicio or b[:300]
+                    h.update(b)
+                    n += len(b)
+            if es_html(inicio):
+                raise NoPublicado(f"{_mask(url)} devolvió una página HTML, no un archivo")
+            return buf.getvalue(), h.hexdigest(), n
+        except (requests.RequestException, urllib3.exceptions.HTTPError, EOFError, OSError, zlib.error) as e:
+            error = f"Descarga fallida ({type(e).__name__}): {_mask(str(e))}"
+            resp = getattr(e, "response", None)
+            if resp is not None and resp.status_code < 500:
+                break
+        if intento < 2:
+            time.sleep(10 * (intento + 1))
+    raise RuntimeError(error)
+
+
 def huella(content: bytes, suffix: str) -> str:
     """SHA256 para decidir si un crudo cambió. En JSON se usa una forma canónica: Banxico devuelve las mismas series
     en distinto orden de una consulta a otra (comprobado el 2026-12-09), así que se ordenan por idSerie y por llave."""

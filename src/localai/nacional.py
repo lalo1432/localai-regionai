@@ -1,4 +1,4 @@
-"""Fuentes para LocalAI nacional (89 municipios) y RegionAI (32 entidades + Nacional, 2015-2025).
+"""Fuentes para LocalAI nacional (todos los municipios del catálogo de INEGI) y RegionAI (32 entidades + Nacional, 2015-2025).
 
 Pedido del responsable el 2026-12-07. Mismas reglas que el resto del proyecto: todo crudo pasa por
 common.download() y queda en data/raw/ con URL, fecha y SHA256 en MANIFEST.csv; cada CSV procesado va a
@@ -60,13 +60,96 @@ def cve_ent(nombre: str) -> int:
     raise ValueError(f"Entidad no reconocida: {nombre!r}")
 
 
-def municipios() -> pd.DataFrame:
+def calificados() -> pd.DataFrame:
+    """Municipios calificados por Fitch: la lista de config.nacional.municipios, con el nombre y el orden de la base."""
     m = pd.DataFrame(load_config()["nacional"]["municipios"], columns=["clave_geo", "municipio", "estado"])
     m["cve_ent"] = m.clave_geo // 1000
     bad = m[[ENTIDADES[e][0] != s for e, s in zip(m.cve_ent, m.estado)]]
     if len(bad):
         raise ValueError(f"config.nacional.municipios: estado no coincide con la clave: {bad.values.tolist()}")
     return m
+
+
+CATALOGO_URL = "https://gaia.inegi.org.mx/wscatgeo/v2/mgem/"
+_MUN: list[pd.DataFrame] = []
+
+
+def catalogo_inegi() -> pd.DataFrame:
+    """Catálogo vigente de municipios y demarcaciones de INEGI (servicio web del Catálogo Único de Claves de Áreas
+    Geoestadísticas, CATALOGO_URL + clave de la entidad, sin token). De aquí salen la Clave_GEO (campo 'cvegeo') y el
+    nombre oficial ('nomgeo') de cada municipio. Verificado el 2026-12-28: 2,478 municipios.
+    Controles: cvegeo = cve_ent + cve_mun, la entidad es la pedida, vienen todos los registros y ninguna clave se repite."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .common import fetch
+
+    ents = [e for e in ENTIDADES if e]
+    faltan = [e for e in ents if ultima_version(f"inegi/catalogo_municipios_{e:02d}.json") is None]
+    with ThreadPoolExecutor(4) as ex:
+        for e, b in zip(faltan, ex.map(lambda e: fetch(f"{CATALOGO_URL}{e:02d}"), faltan)):
+            download(f"{CATALOGO_URL}{e:02d}", f"inegi/catalogo_municipios_{e:02d}.json",
+                     "INEGI, Catálogo Único de Claves de Áreas Geoestadísticas", contenido=b,
+                     nota="https://www.inegi.org.mx/servicios/catalogounico.html")
+    rows = []
+    for e in ents:
+        p = ultima_version(f"inegi/catalogo_municipios_{e:02d}.json")
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not d.get("datos") or len(d["datos"]) != int(d["numReg"]):
+            raise ValueError(f"Catálogo de INEGI, entidad {e:02d}: registros incompletos")
+        for k, x in enumerate(d["datos"]):
+            if x["cvegeo"] != x["cve_ent"] + x["cve_mun"] or int(x["cve_ent"]) != e or len(x["cvegeo"]) != 5:
+                raise ValueError(f"Catálogo de INEGI: clave inconsistente {x['cvegeo']}")
+            rows.append({"clave_geo": int(x["cvegeo"]), "nombre_oficial": x["nomgeo"].strip(), "cve_ent": e,
+                         "archivo_crudo": _rel(p), "ubicacion": f"datos[{k}] (cvegeo='{x['cvegeo']}'), campo 'nomgeo'"})
+    df = pd.DataFrame(rows)
+    if not df.clave_geo.is_unique:
+        raise ValueError("Catálogo de INEGI: hay claves repetidas")
+    return df
+
+
+def catalogo_entidades() -> dict[int, str]:
+    """Catálogo vigente de entidades federativas de INEGI (mismo servicio, /mgee/): clave -> nombre oficial."""
+    p = download("https://gaia.inegi.org.mx/wscatgeo/v2/mgee/", "inegi/catalogo_entidades.json",
+                 "INEGI, Catálogo Único de Claves de Áreas Geoestadísticas",
+                 nota="https://www.inegi.org.mx/servicios/catalogounico.html")
+    d = json.loads(p.read_text(encoding="utf-8"))
+    if len(d["datos"]) != int(d["numReg"]):
+        raise ValueError("Catálogo de entidades de INEGI: registros incompletos")
+    return {int(x["cvegeo"]): x["nomgeo"].strip() for x in d["datos"]}
+
+
+def municipios() -> pd.DataFrame:
+    """Todos los municipios del catálogo de INEGI. Primero los calificados por Fitch (nombre y orden de la base) y después
+    el resto por Clave_GEO con su nombre oficial. Columnas: clave_geo, municipio, estado, cve_ent, calificado,
+    nombre_oficial."""
+    if not _MUN:
+        cat, cal = catalogo_inegi(), calificados()
+        falta = sorted(set(cal.clave_geo) - set(cat.clave_geo))
+        if falta:
+            raise ValueError(f"Municipios calificados que no están en el catálogo de INEGI: {falta}")
+        r = cat[~cat.clave_geo.isin(cal.clave_geo)].sort_values("clave_geo")
+        r = r.assign(municipio=r.nombre_oficial, estado=r.cve_ent.map(lambda e: ENTIDADES[e][0]), calificado=False)
+        cal = cal.assign(calificado=True).merge(cat[["clave_geo", "nombre_oficial"]], on="clave_geo")
+        cols = ["clave_geo", "municipio", "estado", "cve_ent", "calificado", "nombre_oficial"]
+        _MUN.append(pd.concat([cal[cols], r[cols]], ignore_index=True))
+    return _MUN[0].copy()
+
+
+def _exigir_calificados(claves, fuente: str) -> None:
+    """Los municipios calificados deben venir en la fuente; en el resto, lo que la fuente no publica queda vacío."""
+    falta = sorted(set(calificados().clave_geo) - {int(c) for c in claves})
+    if falta:
+        raise ValueError(f"{fuente}: faltan municipios calificados: {falta}")
+
+
+def catalogo_mun() -> pd.DataFrame:
+    """Lista de municipios de LocalAI (catalogo_mun.csv) con el origen de cada clave."""
+    cat = catalogo_inegi()
+    catalogo_entidades()
+    lin = [{"columna": "clave_geo", "clave": r.clave_geo, "anio": None, "archivo_crudo": r.archivo_crudo,
+            "ubicacion": r.ubicacion} for r in cat.itertuples()]
+    _MUN.clear()
+    return _save(municipios(), "catalogo_mun.csv", lin)
 
 
 def _save(df: pd.DataFrame, name: str, lin: list[dict]) -> pd.DataFrame:
@@ -112,10 +195,10 @@ NOMBRE_BASE_DISTINTO = {
 
 
 def validar_claves() -> list[str]:
-    """Empata por nombre cada clave de config.nacional.municipios contra el catálogo oficial. Devuelve notas."""
+    """Empata por nombre cada municipio calificado contra el catálogo oficial. Devuelve notas."""
     cat = catalogo_nacional()
     notas, malos = [], []
-    for r in municipios().itertuples():
+    for r in calificados().itertuples():
         of = cat.get(r.clave_geo)
         if of is None:
             malos.append(f"{r.clave_geo} no existe en el catálogo")
@@ -186,8 +269,9 @@ def pob_mun() -> pd.DataFrame:
     d = d[d.CLAVE.isin(mun.clave_geo) & d["AÑO"].isin(anios)]
     g = d.groupby(["CLAVE", "AÑO"]).agg(poblacion=("POB_TOTAL", "sum"), n=("SEXO", "size"), nom=("NOM_MUN", "first"),
                                         filas=("fila", lambda s: " + ".join(str(x) for x in sorted(s))))
-    if (g.n != 2).any() or g.index.get_level_values(0).nunique() != len(mun):
-        raise ValueError("CONAPO RM: faltan municipios o no tienen HOMBRES + MUJERES")
+    if (g.n != 2).any():
+        raise ValueError("CONAPO RM: hay municipios sin HOMBRES + MUJERES")
+    _exigir_calificados(g.index.get_level_values(0), "CONAPO RM")
     prev = PROCESSED / "poblacion.csv"
     if prev.exists():
         old = pd.read_csv(prev).set_index(["clave_geo", "anio"]).poblacion
@@ -253,6 +337,63 @@ def pibe_ent() -> pd.DataFrame:
     return _save(df, "pibe_ent.csv", lin)
 
 
+# --------------------------------------------------------------------------------------------- ITAEE
+ITAEE_URL = "https://www.inegi.org.mx/contenidos/programas/itaee/2018/tabulados/ori/tabulados_ITAEE.zip"
+ITAEE_TABLA = "Serie detallada|Actividades económicas por entidad federativa|Total de la economía"
+ITAEE_PER = {"T1": "T1", "T2": "T2", "T3": "T3", "T4": "T4", "6 Meses": "6M", "9 Meses": "9M", "Anual": "A"}
+
+
+def itaee_ent() -> pd.DataFrame:
+    """INEGI, Indicador Trimestral de la Actividad Económica Estatal (ITAEE), base 2018, series originales, total de la
+    economía -> itaee_ent.csv (cve_ent, anio, periodo, indice, var_publicada, estatus). periodo: T1-T4, 6M y 9M
+    (acumulados) y A (anual). Desde 2014 (para el crecimiento de 2015) hasta el último trimestre publicado.
+
+    'Todos en formato zip' de https://www.inegi.org.mx/programas/itaee/2018/#tabulados. El zip trae 'indice_archivos.txt', con el que se
+    ubica el cuadro (hoy ITAEE_3.xlsx), hoja 'Tabulado': fila 5 = año, fila 6 = periodo (con R revisado o P preliminar); bloques
+    'Índice de volumen físico, base 2018=100' y 'Variación porcentual anual'. Verificado el 2026-12-28. Los archivos
+    sueltos .../ori/ITAEE_n.xlsx de esa misma carpeta no sirven: están congelados en 2023."""
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter as L
+
+    p = download(ITAEE_URL, "inegi/tabulados_ITAEE.zip", "INEGI, ITAEE base 2018, tabulados predefinidos (series originales)",
+                 nota="https://www.inegi.org.mx/programas/itaee/2018/#tabulados")
+    rel, z = _rel(p), zipfile.ZipFile(p)
+    ligas = [x.strip().split("|", 1) for x in z.read("indice_archivos.txt").decode("utf-8-sig").splitlines() if "|" in x]
+    tabla = [a for a, t in ligas if _norm(t) == _norm(ITAEE_TABLA)]
+    if len(tabla) != 1:
+        raise ValueError(f"ITAEE: el índice del zip trae {len(tabla)} cuadros '{ITAEE_TABLA}'")
+    F = [list(f) for f in load_workbook(io.BytesIO(z.read(tabla[0])), read_only=True, data_only=True)["Tabulado"].iter_rows(values_only=True)]
+    if not str(F[2][0]).rstrip().endswith("Total de la economía"):
+        raise ValueError(f"ITAEE: {tabla[0]} no es el cuadro esperado: {F[2][0]}")
+    cols, y = {}, None                       # (año, periodo) -> (columna, estatus)
+    for j, (a, b) in enumerate(zip(F[4], F[5])):
+        m = re.match(r"(\d{4})", str(a or ""))
+        y = int(m.group(1)) if m else y
+        m = re.fullmatch(r"(T[1-4]|6 Meses|9 Meses|Anual)([RP]?)", str(b or "").strip())
+        if m and y:
+            cols[(y, ITAEE_PER[m.group(1)])] = (j, m.group(2))
+    filas = {}
+    for campo, titulo in (("indice", "Índice de volumen físico"), ("var_publicada", "Variación porcentual anual")):
+        ini = next(i for i, f in enumerate(F) if str(f[0] or "").strip().startswith(titulo))
+        filas[campo] = {cve_ent(str(F[i][0]).strip()): i for i in range(ini + 1, ini + 34)}
+        if sorted(filas[campo]) != list(range(33)):
+            raise ValueError(f"ITAEE: bloque '{titulo}' incompleto")
+    num = lambda v: float(v) if isinstance(v, (int, float)) else None  # noqa: E731
+    rows, lin = [], []
+    for (y, per), (j, est) in cols.items():
+        if y < 2014 or num(F[filas["indice"][0]][j]) is None:        # periodo todavía sin publicar
+            continue
+        for c in range(33):
+            i, v = filas["indice"][c], num(F[filas["indice"][c]][j])
+            if v is None:
+                raise ValueError(f"ITAEE {y} {per}: sin dato en {ENTIDADES[c][0]}")
+            rows.append({"cve_ent": c, "anio": y, "periodo": per, "indice": v, "var_publicada": num(F[filas["var_publicada"][c]][j]),
+                         "estatus": est})
+            lin.append({"columna": f"indice:{per}", "clave": c, "anio": y, "archivo_crudo": rel,
+                        "ubicacion": f"{tabla[0]}, hoja 'Tabulado', fila {i + 1} ('{str(F[i][0]).strip()}'), columna {L(j + 1)} ({y} {F[5][j]})"})
+    return _save(pd.DataFrame(rows), "itaee_ent.csv", lin)
+
+
 # --------------------------------------------------------------------------------------------- Censos Económicos
 CE_BASE = "https://www.inegi.org.mx/contenidos/programas/ce/2024/datosabiertos/"
 
@@ -264,6 +405,7 @@ def ce_mun() -> pd.DataFrame:
     de pesos) y UE. Total estatal: misma fila con E04 vacío. Se guarda también la suma de TODOS los municipios del
     estado para validar que reproduce el total estatal publicado. Vacío = confidencial, nunca se vuelve cero."""
     mun = municipios()
+    claves = set(mun.clave_geo)
     rows, est, lin = [], [], []
     for e in sorted(mun.cve_ent.unique()):
         ab = ENTIDADES[e][1]
@@ -293,7 +435,7 @@ def ce_mun() -> pd.DataFrame:
                                      f"ID_ESTRATO vacío), columna '{cc}'"})
         for r in tm.itertuples():
             clave = e * 1000 + int(r.E04)
-            if clave not in set(mun.clave_geo):
+            if clave not in claves:
                 continue
             rows.append({"clave_geo": clave, "vacb_2023": num(r.A131A), "ue_2023": num(r.UE)})
             for campo, cc in (("vacb_2023", "A131A"), ("ue_2023", "UE")):
@@ -301,8 +443,7 @@ def ce_mun() -> pd.DataFrame:
                             "ubicacion": f"{miembro}, fila {r.fila_csv} (E04='{r.E04}', CODIGO='TOTAL DE SECTOR', "
                                          f"ID_ESTRATO vacío), columna '{cc}'"})
     df = pd.DataFrame(rows).sort_values("clave_geo")
-    if len(df) != len(mun):
-        raise ValueError(f"CE 2024: faltan municipios: {sorted(set(mun.clave_geo) - set(df.clave_geo))}")
+    _exigir_calificados(df.clave_geo, "CE 2024")
     _save(pd.DataFrame(est), "ce_ent.csv", [x for x in lin if x["columna"].startswith("estatal_")])
     return _save(df, "ce_mun.csv", [x for x in lin if not x["columna"].startswith("estatal_")])
 
@@ -338,8 +479,8 @@ def ilmm_mun() -> pd.DataFrame:
         ce, cm = ("cve_ent", "cve_mun") if "cve_ent" in d.columns else ("ent", "mun")
         d["clave"] = d[ce].astype(int) * 1000 + d[cm].astype(int)
         v = d[(d.est == "1") & d.clave.isin(mun.clave_geo)].set_index("clave")
-        if len(v) != len(mun) or (v[["ocupados", "informales"]] == "").any().any():
-            raise ValueError(f"ILMM {anio}: faltan municipios")
+        v = v[(v[["ocupados", "informales"]] != "").all(axis=1)]
+        _exigir_calificados(v.index, f"ILMM {anio}")
         for c, r in v.iterrows():
             rows.append({"clave_geo": c, "anio": anio, "tasa_desocupacion": round(100 - float(r.ocupados), 3),
                          "tasa_informalidad": float(r.informales)})
@@ -394,8 +535,7 @@ def marg_pobreza_mun() -> pd.DataFrame:
                         "ubicacion": f"{m}, hoja 'Concentrado municipal', fila {r} (clave '{row[icm]}'), columna "
                                      f"{L(col + 1)} ('Pobreza' > 'Porcentaje 2020')"})
     df = pd.DataFrame(rows.values()).sort_values("clave_geo")
-    if len(df) != len(mun) or df.isna().any().any():
-        raise ValueError("IMM/CONEVAL: faltan municipios")
+    _exigir_calificados(df.dropna().clave_geo, "IMM/CONEVAL")
     return _save(df, "marg_pobreza_mun.csv", lin)
 
 
@@ -470,6 +610,29 @@ SIN_SERIE_BANXICO = {
     23010: "Bacalar: CE166 presenta Quintana Roo con 9 municipios (sin Bacalar ni Puerto Morelos, creados en 2011 y "
            "2015); sus remesas quedan en Othón P. Blanco o en 'No identificado'. Celda vacía.",
 }
+# Nombres de CE166 que no son el oficial de INEGI ni el de CONAPO -> clave INEGI. Los dos pares de Mixtepec se distinguen
+# por su distrito (CONAPO los publica como '-Dto. 08', '-Dto. 26' y '-Dto. 22'). 20566 se llamaba Zapotitlán del Río: es el
+# único municipio de Oaxaca que queda sin empatar en las dos listas.
+ALIAS_BANXICO = {
+    (11, "dolores hidalgo cuna de la independencia nal"): 11014, (14, "tlaquepaque"): 14098, (19, "carmen"): 19010,
+    (20, "san juan mixtepec distr 08"): 20208, (20, "san juan mixtepec distr 26"): 20209,
+    (20, "san pedro mixtepec distr 22"): 20318, (20, "san pedro mixtepec distr 26"): 20319,
+    (20, "tezoatlan de segura y luna"): 20549, (20, "zapotitlan del rio"): 20566,
+}
+
+
+def _clave_banxico(e: int, nombre: str, nombres: dict[int, set[str]]) -> int | None:
+    """Clave INEGI de un renglón municipal de CE166. nombres: clave -> nombres oficiales normalizados de esa entidad."""
+    nn = _norm(nombre)
+    if (e, nn) in ALIAS_BANXICO:
+        return ALIAS_BANXICO[(e, nn)]
+    # Banxico abrevia 'Gral.' y, en algunos estados, 'Dr.'
+    for x in dict.fromkeys([nn, re.sub(r"^gral ", "general ", re.sub(r"^dr ", "doctor ", nn))]):
+        ex = [k for k, v in nombres.items() if x in v]
+        if ex:
+            return ex[0] if len(ex) == 1 else None
+    pre = [k for k, v in nombres.items() if any(x.startswith(nn + " ") for x in v)]
+    return pre[0] if len(pre) == 1 else None
 
 
 def remesas() -> pd.DataFrame:
@@ -478,8 +641,9 @@ def remesas() -> pd.DataFrame:
     01/10); si falta uno, vacío.
       - Entidades: renglones nodo_1_k del HTML (SE29670 Aguascalientes ... SE29701 Zacatecas), 2015-2025.
       - Nacional: SE27803 'Remesas Familiares Total', mensual, suma de 12 meses (no está en CE166).
-      - Municipios (89): renglones hijos del estado; nombre Banxico -> clave INEGI empatando contra el catálogo
-        oficial del estado (exacto sin acentos o prefijo único). 2024 y 2025.
+      - Municipios: renglones hijos del estado; nombre Banxico -> clave INEGI empatando contra los nombres oficiales
+        del estado (INEGI y CONAPO; exacto sin acentos, prefijo único o ALIAS_BANXICO). 2024 y 2025. Se guarda también
+        el renglón 'No identificado' de cada estado para comprobar que municipios + no identificado = estado.
     Se exige en metadatos periodicidad Trimestral y unidad 'Millones de Dólares'. Control: suma de las entidades vs
     SE27803 (diferencia esperada pequeña por remesas no asignadas)."""
     cfg = load_config()
@@ -493,28 +657,33 @@ def remesas() -> pd.DataFrame:
     cat = catalogo_nacional()
     mun = municipios()
     nodo_de = {v[0]: k for k, v in estados.items()}
-    mun_sid = {}
-    for e in sorted(mun.cve_ent.unique()):
-        hijos = [(n, sid, nom) for n, sid, nom in nodos if n.startswith(nodo_de[ent_sid[e]] + "_")]
-        cat_e = {k: v[0] for k, v in cat.items() if k // 1000 == e}
-        for n, sid, nom in hijos:
-            nn = re.sub(r"^gral ", "general ", _norm(nom))   # Banxico abrevia "Gral. Escobedo"
-            ex = [k for k, v in cat_e.items() if _norm(v) == nn]
-            pre = [k for k, v in cat_e.items() if _norm(v).startswith(nn + " ")]
-            k = ex[0] if len(ex) == 1 else (pre[0] if len(pre) == 1 and not ex else None)
-            if k in set(mun.clave_geo):
-                if k in mun_sid:
-                    raise ValueError(f"CE166: clave {k} empata con dos series")
+    mun_sid, noid, sin_clave = {}, {}, []
+    for e in range(1, 33):
+        nombres = {int(r.clave_geo): {_norm(r.nombre_oficial)} | ({_norm(cat[r.clave_geo][0])} if r.clave_geo in cat else set())
+                   for r in mun[mun.cve_ent == e].itertuples()}
+        for n, sid, nom in nodos:
+            if not n.startswith(nodo_de[ent_sid[e]] + "_"):
+                continue
+            if _norm(nom) == "no identificado":
+                noid[e] = (sid, nom)
+                continue
+            k = _clave_banxico(e, nom, nombres)
+            if k is None:
+                sin_clave.append(f"{ENTIDADES[e][0]}: {nom}")
+            elif k in mun_sid:
+                raise ValueError(f"CE166: clave {k} empata con dos series ({mun_sid[k][1]!r} y {nom!r})")
+            else:
                 mun_sid[k] = (sid, nom)
-    falt = sorted(set(mun.clave_geo) - set(mun_sid) - set(SIN_SERIE_BANXICO))
-    if falt:
-        raise ValueError(f"CE166: municipios sin serie: {falt}")
+    if sin_clave:
+        raise ValueError(f"CE166: renglones sin municipio de INEGI: {sin_clave[:10]}")
+    _exigir_calificados(set(mun_sid) | set(SIN_SERIE_BANXICO), "CE166")
 
-    def lotes(ids):
-        return [ids[i:i + 10] for i in range(0, len(ids), 10)]
+    def lotes(ids, n=10):
+        return [ids[i:i + n] for i in range(0, len(ids), n)]
 
     # metadatos
-    ids_m = [mun_sid[k][0] for k in sorted(mun_sid)]
+    # periodicidad y unidad se comprueban en las entidades y los municipios calificados (mismo cuadro)
+    ids_m = [mun_sid[k][0] for k in sorted(calificados().clave_geo) if k in mun_sid]
     meta = {}
     for n, l in enumerate(lotes(list(ent_sid.values())) + lotes(ids_m), 1):
         for s in _bmx(",".join(l), f"CE166_nac_metadatos_{n}", f"metadatos CE166, lote {n}"):
@@ -523,9 +692,6 @@ def remesas() -> pd.DataFrame:
         m = meta.get(sid)
         if not m or m["periodicidad"] != "Trimestral" or m["unidad"] != "Millones de Dólares":
             raise ValueError(f"CE166 {sid}: metadatos inesperados {m}")
-    for k, (sid, nom) in mun_sid.items():
-        if not _norm(meta[sid]["titulo"]).endswith(" " + _norm(nom)):
-            raise ValueError(f"CE166 {sid}: título {meta[sid]['titulo']!r} no termina en {nom!r}")
 
     rows, lin = [], []
     # entidades
@@ -555,14 +721,21 @@ def remesas() -> pd.DataFrame:
         lin.append({"columna": "remesas_usd_mill", "clave": 0, "anio": y, "archivo_crudo": _BMX_REL[crudo],
                     "ubicacion": f"bmx.series[0] (idSerie=SE27803, Remesas Familiares Total, mensual): suma de los 12 "
                                  f"meses de {y} = {' + '.join(map(str, v))}"})
-    # municipios
-    for n, l in enumerate(lotes(ids_m), 1):
-        crudo = f"CE166_mun89_{anios_l[0]}_{anios_l[-1]}_{n}"
-        ss = _bmx(f"{','.join(l)}/datos/{anios_l[0]}-01-01/{anios_l[-1]}-12-31", crudo, f"datos CE166 89 municipios, lote {n}")
+    # municipios y 'No identificado' de cada estado, de 20 en 20 (máximo de la API)
+    de_sid = {sid: nom for sid, nom in [*mun_sid.values(), *noid.values()]}
+    for n, l in enumerate(lotes(sorted(de_sid), 20), 1):
+        crudo = f"CE166_mun_{anios_l[0]}_{anios_l[-1]}_{n}"
+        ss = _bmx(f"{','.join(l)}/datos/{anios_l[0]}-01-01/{anios_l[-1]}-12-31", crudo, f"datos CE166 municipios, lote {n}")
+        if {s_["idSerie"] for s_ in ss} != set(l):
+            raise ValueError(f"CE166 municipios, lote {n}: faltan series")
         sm = _sumas_trim(ss, anios_l)
         for k, s_ in enumerate(ss):
-            ubic[s_["idSerie"]] = (_BMX_REL[crudo], k)
-            sums[s_["idSerie"]] = sm[s_["idSerie"]]
+            sid = s_["idSerie"]
+            if not _norm(s_["titulo"]).endswith(_norm(de_sid[sid])):
+                raise ValueError(f"CE166 {sid}: título {s_['titulo']!r} no termina en {de_sid[sid]!r}")
+            ubic[sid], sums[sid] = (_BMX_REL[crudo], k), sm[sid]
+    for e, (sid, nom) in noid.items():
+        rows += [{"nivel": "noid", "clave": e, "anio": y, "remesas_usd_mill": sums[sid][y][0]} for y in anios_l]
     for c, nota in SIN_SERIE_BANXICO.items():
         for y in anios_l:
             rows.append({"nivel": "mun", "clave": c, "anio": y, "remesas_usd_mill": None})
@@ -596,6 +769,68 @@ CENTROS = {
 }
 
 
+# Resto de los centros DataTur -> (entidad, nombre oficial del municipio). La clave se busca en el catálogo de INEGI. Las
+# localidades se ubicaron en el catálogo de localidades de INEGI (Akumal en Tulum, Creel en Bocoyna, Tapijulapa en Tacotalpa,
+# Chichén Itzá en Tinum, Puerto Arista en Tonalá, Nuevo Nayarit en Bahía de Banderas) y Uxmal en INAH (Santa Elena).
+CENTROS_RESTO = {
+    "Bahías de Huatulco": (20, "Santa María Huatulco"), "Loreto": (3, "Loreto"), "Ixtapa": (12, "Zihuatanejo de Azueta"),
+    "Zihuatanejo": (12, "Zihuatanejo de Azueta"), "Akumal": (23, "Tulum"), "Isla Mujeres": (23, "Isla Mujeres"),
+    "San Felipe": (2, "San Felipe"), "Tonalá Puerto Arista": (7, "Tonalá"), "Nuevo Nayarit": (18, "Bahía de Banderas"),
+    "Acapulco": (12, "Acapulco de Juárez"), "Manzanillo": (6, "Manzanillo"), "Puerto Vallarta": (14, "Puerto Vallarta"),
+    "Aguascalientes": (1, "Aguascalientes"), "Colima": (6, "Colima"), "Comitán de Domínguez": (7, "Comitán de Domínguez"),
+    "El Fuerte": (25, "El Fuerte"), "León": (11, "León"), "Mérida": (31, "Mérida"), "Oaxaca": (20, "Oaxaca de Juárez"),
+    "Pachuca": (13, "Pachuca de Soto"), "Palenque": (7, "Palenque"), "Salamanca": (11, "Salamanca"),
+    "San Cristóbal de las Casas": (7, "San Cristóbal de las Casas"), "San Juan de los Lagos": (14, "San Juan de los Lagos"),
+    "Taxco": (12, "Taxco de Alarcón"), "Tequisquiapan": (22, "Tequisquiapan"), "Tlaxcala": (29, "Tlaxcala"),
+    "Toluca": (15, "Toluca"), "Tuxtla Gutiérrez": (7, "Tuxtla Gutiérrez"), "Xalapa": (30, "Xalapa"),
+    "Ciudad Juárez": (8, "Juárez"), "Tecate": (2, "Tecate"), "Monterrey": (19, "Monterrey"), "Atlixco": (21, "Atlixco"),
+    "Bustamante": (19, "Bustamante"), "Chapala": (14, "Chapala"), "Chichén Itzá": (31, "Tinum"),
+    "Chignahuapan": (21, "Chignahuapan"), "Cuernavaca": (17, "Cuernavaca"), "Cuetzalán": (21, "Cuetzalan del Progreso"),
+    "El Oro": (15, "El Oro"), "Ensenada": (2, "Ensenada"), "Hidalgo del Parral": (8, "Hidalgo del Parral"),
+    "Huasca de Ocampo": (13, "Huasca de Ocampo"), "Huauchinango": (21, "Huauchinango"), "Huichapan": (13, "Huichapan"),
+    "Ixtapan de la Sal": (15, "Ixtapan de la Sal"), "Izamal": (31, "Izamal"), "Izúcar de Matamoros": (21, "Izúcar de Matamoros"),
+    "Jerez": (32, "Jerez"), "Linares": (19, "Linares"), "Nuevo Casas Grandes": (8, "Nuevo Casas Grandes"),
+    "Pahuatlán": (21, "Pahuatlán"), "Real del Monte": (13, "Mineral del Monte"), "San Andrés Cholula": (21, "San Andrés Cholula"),
+    "San Martín Texmelucan": (21, "San Martín Texmelucan"), "San Pedro Cholula": (21, "San Pedro Cholula"),
+    "San Sebastián del Oeste": (14, "San Sebastián del Oeste"), "Santiago": (19, "Santiago"), "Sombrerete": (32, "Sombrerete"),
+    "Tampico": (28, "Tampico"), "Tapachula": (7, "Tapachula"), "Tehuacán": (21, "Tehuacán"), "Teziutlán": (21, "Teziutlán"),
+    "Tlatlauquitepec": (21, "Tlatlauquitepec"), "Tula de Allende": (13, "Tula de Allende"),
+    "Tuxtepec": (20, "San Juan Bautista Tuxtepec"), "Uxmal": (31, "Santa Elena"), "Valladolid": (31, "Valladolid"),
+    "Xicotepec": (21, "Xicotepec"), "Zacatlán": (21, "Zacatlán"), "San Quintín": (2, "San Quintín"),
+    "Capulálpam de Méndez": (20, "Capulálpam de Méndez"), "San Pablo Villa de Mitla": (20, "San Pablo Villa de Mitla"),
+    "San Pedro y San Pablo Teposcolula": (20, "San Pedro y San Pablo Teposcolula"),
+    "Tetela de Ocampo": (21, "Tetela de Ocampo"), "Villa del Carbón": (15, "Villa del Carbón"),
+    "Tecozautla": (13, "Tecozautla"), "Coatepec": (30, "Coatepec"), "Orizaba": (30, "Orizaba"),
+    "Chiapa de Corzo": (7, "Chiapa de Corzo"), "Huejotzingo": (21, "Huejotzingo"), "Tapijulapa": (27, "Tacotalpa"),
+    "Apizaco": (29, "Apizaco"), "Huamantla": (29, "Huamantla"), "Ajacuba": (13, "Ajacuba"),
+    "Atotonilco el Grande": (13, "Atotonilco el Grande"), "Zimapán": (13, "Zimapán"),
+    "General Zaragoza": (19, "General Zaragoza"), "Batopilas": (8, "Batopilas de Manuel Gómez Morín"),
+    "Creel": (8, "Bocoyna"), "Guachochi": (8, "Guachochi"), "Tepotzotlán": (15, "Tepotzotlán"),
+    "Atotonilco de Tula": (13, "Atotonilco de Tula"),
+    # Solo reportaron antes de 2024. El gobierno de Sinaloa publica a El Rosario y Escuinapa entre sus centros DataTur (Anexo
+    # Estadístico 2020 y fichas municipales de estadisticas.sinaloa.gob.mx); la ficha de Escuinapa trae los 88,637 turistas de 2020.
+    "El Rosario": (25, "Rosario"), "Escuinapa": (25, "Escuinapa"), "Huautla de Jimenez": (20, "Huautla de Jiménez"),
+}
+# Centros que abarcan varios municipios: no se reparten, porque DataTur no publica cuánto toca a cada uno.
+CENTROS_VARIOS = {
+    "Ciudad de México", "Veracruz-Boca del Río", "Puerto Escondido", "Otros Riviera Maya", "Otros Riviera Nayarit",
+    "Otros Ixtapa - Zihuatanejo", "Ixtapa Zihuatanejo", "Costalegre", "Barrancas del cobre", "Istmo de Tehuantepec",
+    "Municipios de Durango", "Municipios de Morelos", "Región Mixteca",
+}
+# El compendio no dice el estado y el nombre puede ser de Hidalgo (municipio) o de Veracruz (localidad): no se asigna.
+CENTROS_AMBIGUOS = {"Zempoala"}
+
+
+def centros() -> dict[str, int]:
+    """Centro turístico DataTur -> clave INEGI del municipio donde está."""
+    m = municipios()
+    ind = {(r.cve_ent, _norm(r.nombre_oficial)): int(r.clave_geo) for r in m.itertuples()}
+    malos = [c for c, (e, nom) in CENTROS_RESTO.items() if (e, _norm(nom)) not in ind]
+    if malos:
+        raise ValueError(f"DataTur: centros cuyo municipio no está en el catálogo de INEGI: {malos}")
+    return {**CENTROS, **{c: ind[(e, _norm(nom))] for c, (e, nom) in CENTROS_RESTO.items()}}
+
+
 def _vistas(wb, hojas: dict[str, str], anios: list[int], etiqueta: str):
     out = {}
     for campo, hoja in hojas.items():
@@ -611,9 +846,21 @@ def _vistas(wb, hojas: dict[str, str], anios: list[int], etiqueta: str):
     return out
 
 
+def anios_turismo() -> list[int]:
+    """Años de turismo por centro: de nacional.turismo_desde al del Compendio vigente (crece solo con cada edición)."""
+    return list(range(load_config()["nacional"]["turismo_desde"], ediciones.cargar()["cetm"]["anio"] + 1))
+
+
+def geografia() -> pd.DataFrame:
+    """Superficie, región, metrópoli, frontera y centro turístico: ver geografia.py."""
+    from .geografia import geografia as g
+
+    return g()
+
+
 def turismo() -> pd.DataFrame:
     """SECTUR DataTur, Compendio Estadístico del Turismo en México 2025 (publicado 2026-12-01), crudo sectur/CETM2025.zip.
-      - Municipios: CETM2025/CETM/5_1.xlsx (centros turísticos), columnas 'Total 2024' y 'Total 2025' de las hojas
+      - Municipios: CETM2025/CETM/5_1.xlsx (centros turísticos), columnas 'Total AAAA' (desde nacional.turismo_desde) de las hojas
         Vista07a (llegada de turistas), Vista06a (cuartos ocupados), Vista05 (cuartos disponibles) y Vista09a
         (% ocupación publicado, fracción). Asignación centro -> municipio en CENTROS.
       - Entidades: CETM2025/CETM/6_2.xlsx (por entidad federativa), mismas vistas, 'Total 2015' ... 'Total 2025';
@@ -630,16 +877,24 @@ def turismo() -> pd.DataFrame:
     z = zipfile.ZipFile(pz)
     H = {"llegada": "Vista07a", "ocupados": "Vista06a", "disponibles": "Vista05", "ocup_pub": "Vista09a"}
     rows, lin = [], []
-    for libro, etiqueta, anios, nivel in (("5_1.xlsx", "Centro Turístico", cfg["nacional"]["anios_local"], "centro"),
-                                          ("6_2.xlsx", "Etiquetas de fila", cfg["nacional"]["anios_regionai"], "ent")):
+    for libro, etiqueta, anios, nivel in (("5_1.xlsx", "Centro Turístico", anios_turismo(), "centro"),
+                                          ("6_2.xlsx", "Etiquetas de fila",
+                                           sorted({*cfg["nacional"]["anios_regionai"], *anios_turismo()}), "ent")):
         m = next((n for n in z.namelist() if re.fullmatch(rf"CETM\d{{4}}/CETM/{re.escape(libro)}", n)), None)
         if m is None:
             raise ValueError(f"Compendio {ed['anio']}: no trae CETM*/CETM/{libro}; revisar la estructura del ZIP")
         wb = load_workbook(io.BytesIO(z.read(m)), read_only=True, data_only=True)
         v = _vistas(wb, H, anios, etiqueta)
-        claves = CENTROS if nivel == "centro" else {k: cve_ent(k) for k in v}
+        claves = centros() if nivel == "centro" else {k: cve_ent(k) for k in v}
+        if nivel == "centro":      # centros con datos que no se asignan a un municipio: se listan en la validación
+            for nombre in v:
+                if nombre not in claves and "otal" not in nombre:
+                    rows += [{"nivel": "sin_asignar", "nombre": nombre, "clave": None, "anio": y,
+                              "llegada_turistas": v[nombre][y]["llegada"][0] or None} for y in anios]
         for nombre, clave in claves.items():
             if nombre not in v:
+                if nombre in CENTROS_RESTO:
+                    continue
                 raise ValueError(f"Compendio {libro}: no está {nombre!r}")
             for y in anios:
                 d = v[nombre][y]
@@ -1100,8 +1355,9 @@ def rezago_social() -> pd.DataFrame:
             if len(todos) < (32 if nivel == "ent" else 2400) or orden != sorted(orden):
                 raise ValueError(f"RS 2025 {hoja}: el lugar no corresponde al orden del índice o faltan filas ({len(todos)})")
     df = pd.DataFrame(datos.values()).sort_values(["nivel", "clave"])
-    if (df.nivel == "mun").sum() != len(mun) or (df.nivel == "ent").sum() != 33:
-        raise ValueError(f"RS 2025: se esperaban {len(mun)} municipios y 33 entidades; hay {df.nivel.value_counts().to_dict()}")
+    if (df.nivel == "ent").sum() != 33:
+        raise ValueError(f"RS 2025: se esperaban 33 entidades; hay {df.nivel.value_counts().to_dict()}")
+    _exigir_calificados(df[df.nivel == "mun"].clave, "RS 2025")
     malos = set(df.grado_rs.dropna()) - {"Muy bajo", "Bajo", "Medio", "Alto", "Muy alto"}
     if malos:
         raise ValueError(f"RS 2025: grados inesperados {malos}")
@@ -1172,11 +1428,12 @@ def _eic_hoja(ws, pedidos: dict, municipal: bool) -> dict:
             continue
         ent = _limpio(f[0])
         clave = 0 if ent == "Estados Unidos Mexicanos" else int(ent[:2])
-        ini = 1
+        ini, insuficiente = 1, False
         if municipal:
             ini, m = 2, re.match(r"(\d{3})\b", _limpio(f[1]))
             if m:
                 clave = clave * 1000 + int(m.group(1))
+                insuficiente = _limpio(f[1]).endswith("**")
             elif _limpio(f[1]) != "Total":
                 continue
         cats = [_limpio(x) for x in f[ini:i_est]]
@@ -1185,6 +1442,8 @@ def _eic_hoja(ws, pedidos: dict, municipal: bool) -> dict:
                 continue
             v = f[icol[k]]
             v = float(v) if re.fullmatch(r"-?\d+(\.\d+)?(e-?\d+)?", _limpio(v), re.I) else None
+            if insuficiente and v == 0:       # '** Municipio con muestra insuficiente': INEGI rellena con ceros, no es un dato
+                v = None
             d = out.setdefault((clave, k), [None, None, None, icol[k]])
             if est == "Valor":
                 if d[2] is not None:
@@ -1207,6 +1466,8 @@ def eic2025() -> pd.DataFrame:
     15-30, baja >= 30.
     Es una muestra (6-oct al 14-nov-2025) de población en viviendas particulares habitadas: su población no es la de
     CONAPO y no se usa como denominador de los libros.
+    Los municipios marcados '**' (muestra insuficiente) traen 0 en casi todas las columnas; ese 0 no es un dato y la celda
+    queda vacía. Solo se conservan los valores que INEGI sí publica para ellos (población, edad mediana, dependencia).
     Control: la fila 'Total' de cada archivo municipal debe ser igual a la entidad en el archivo nacional.
     """
     from concurrent.futures import ThreadPoolExecutor
@@ -1249,7 +1510,177 @@ def eic2025() -> pd.DataFrame:
                             "ubicacion": f"hoja '{hoja}', fila {r} (estimador 'Valor'), columna {L(j + 1)} '{EIC[k][4]}'"})
         wb.close()
     df = pd.DataFrame(rows)
-    esperado = {"ent": 33 * len(EIC), "mun": len(mun) * len(EIC)}
-    if df.nivel.value_counts().to_dict() != esperado or df.duplicated(["clave", "indicador"]).any():
-        raise ValueError(f"EIC 2025: se esperaban {esperado} valores; hay {df.nivel.value_counts().to_dict()}")
+    if (df.nivel == "ent").sum() != 33 * len(EIC) or df.duplicated(["clave", "indicador"]).any():
+        raise ValueError(f"EIC 2025: valores faltantes o repetidos; hay {df.nivel.value_counts().to_dict()}")
+    n = df[df.nivel == "mun"].groupby("clave").indicador.nunique()
+    _exigir_calificados(n[n == len(EIC)].index, "EIC 2025")
     return _save(df, "eic2025.csv", lin)
+
+
+# --------------------------------------------------------------------------------------------- IMSS
+IMSS_DICC = ("https://datos.imss.gob.mx/dataset/e542fbce-18c2-4444-9ffc-1bde69694115/resource/"
+             "d54dafd6-d977-45f7-9d68-1962c93d4113/download/diccionario_de_datos_1.xlsx")
+IMSS_FUENTE = "IMSS, Portal de Datos Abiertos (datos.imss.gob.mx)"
+IMSS_COLS = ["cve_entidad", "cve_municipio", "ta", "ta_sal", "masa_sal_ta"]
+
+
+def _imss_archivo(anio: int, url: str) -> Path:
+    """CSV de diciembre de ese año, guardado comprimido (.csv.gz) tal como lo entrega el servidor."""
+    import time
+
+    from .common import fetch_gz
+
+    nombre = f"imss/asg-{anio}-12-31.csv.gz"
+    p = ultima_version(nombre)
+    if p is None:
+        print(f"           IMSS: bajando diciembre de {anio} (unos 50 MB, unos 3 minutos)", flush=True)
+        time.sleep(ediciones.IMSS_ESPERA)
+        b, h, n = fetch_gz(url)
+        p = download(url, nombre, IMSS_FUENTE, contenido=b, nota=f"asegurados, cierre de diciembre {anio}; CSV original: {n} bytes, SHA256 {h}")
+    return p
+
+
+def _imss_sumas(p: Path) -> pd.DataFrame:
+    """Suma del archivo completo por entidad y clave municipal del IMSS. Columna 'repetidos': renglones de más que se
+    ignoraron (ver _imss_validos)."""
+    def leer(filas=None):
+        partes, malos = [], 0
+        with pd.read_csv(p, sep="|", encoding="latin-1", usecols=IMSS_COLS + ["masa_sal_tpc"], chunksize=1_000_000, nrows=filas,
+                         dtype={"cve_entidad": "Int16", "cve_municipio": str}) as lector:
+            for b in lector:
+                malos += int(b.masa_sal_tpc.isna().sum())        # última columna vacía = renglón cortado
+                b["cve_municipio"] = b.cve_municipio.fillna("").str.strip()
+                partes.append(b.groupby(["cve_entidad", "cve_municipio"])[["ta", "ta_sal", "masa_sal_ta"]].sum())
+        return pd.concat(partes).groupby(level=[0, 1]).sum().reset_index(), malos
+
+    s, malos = leer()
+    rep = 0
+    if malos:
+        validos, rep = _imss_validos(p)
+        s, malos = leer(validos)
+        if malos:
+            raise ValueError(f"{p.name}: renglones cortados")
+    s["ta"], s["ta_sal"], s["cve_entidad"] = s.ta.astype("int64"), s.ta_sal.astype("int64"), s.cve_entidad.astype(int)
+    return s.assign(repetidos=rep)
+
+
+def _imss_validos(p: Path) -> tuple[int, int]:
+    """(renglones válidos, renglones repetidos) de un archivo con un renglón cortado. El de diciembre de 2022 se publicó con su
+    final duplicado: tras el último renglón hay uno cortado y luego otra vez los 890 anteriores, que suman 25,367 puestos de
+    más (comprobado el 2026-12-28: sin ellos da 21,372,896, la cifra del comunicado 009/2023 del IMSS). Solo se acepta ese caso,
+    con la repetición idéntica; cualquier otro daño detiene la lectura."""
+    import gzip
+    from collections import deque
+
+    previas, cola, corte = deque(maxlen=100_000), [], None
+    with gzip.open(p, "rb") as f:
+        n = next(f).count(b"|")
+        for i, linea in enumerate(f):
+            if corte is not None:
+                cola.append(linea)
+            elif linea.count(b"|") != n:
+                corte = i
+            else:
+                previas.append(linea)
+    if corte is None or not cola or list(previas)[-len(cola):] != cola:
+        raise ValueError(f"{p.name}: el archivo del IMSS viene dañado (renglón {(corte or 0) + 2}); no se usa")
+    return corte, len(cola)
+
+
+# Claves del diccionario del IMSS cuyo nombre no es el de un municipio de INEGI, o que comparten nombre dentro del estado.
+# Localidades del catálogo de INEGI: Isla de Cedros es la 020010124 (Ensenada); Santa Ana Pacueco, la 110230288 (Pénjamo).
+# San Pedro Mixtepec (Oaxaca) son dos municipios: J89 está en la subdelegación Huatulco, como Juquila, Nopala y Colotepec, así
+# que es el del distrito 22 (20318); Z18 está en la subdelegación Oaxaca, como Miahuatlán: el del distrito 26 (20319).
+# San Juan Mixtepec también son dos (20208 y 20209), pero I65 y Z17 no se pueden distinguir: quedan sin asignar.
+IMSS_ALIAS: dict[str, int] = {"Y35": 2001, "M48": 11023, "J89": 20318, "Z18": 20319}
+
+
+def imss_claves() -> pd.DataFrame:
+    """Equivalencia entre la clave de municipio del IMSS (letra y dos dígitos) y la Clave_GEO de INEGI.
+
+    Diccionario de datos del IMSS, hoja 'entidad-municipio'. El IMSS usa claves propias y a veces varias por municipio, que
+    se suman. Se empata por nombre dentro de la misma entidad (sin acentos; exacto, o prefijo único) contra los nombres de
+    INEGI y CONAPO. La Ciudad de México viene sin alcaldía: no se puede asignar y queda sin clave."""
+    from openpyxl import load_workbook
+
+    p = download(IMSS_DICC, "imss/diccionario_de_datos_1.xlsx", IMSS_FUENTE)
+    ws = load_workbook(p, read_only=True, data_only=True)["entidad-municipio"]
+    mun, cat = municipios(), catalogo_nacional()
+    nombres: dict[int, dict[int, set[str]]] = {}
+    for r in mun.itertuples():
+        k = int(r.clave_geo)
+        nombres.setdefault(int(r.cve_ent), {})[k] = {_norm(r.nombre_oficial)} | ({_norm(cat[k][0])} if k in cat else set())
+    rows = []
+    for i, f in enumerate(ws.iter_rows(values_only=True), 1):
+        if not re.fullmatch(r"[A-Z]\d\d", str(f[0] or "").strip()):
+            continue
+        clave, e, nom = f[0].strip(), int(f[2]), str(f[4]).strip()
+        x, k = _norm(nom), IMSS_ALIAS.get(f[0].strip())
+        if k is None and e != 9:
+            ex = [c for c, v in nombres[e].items() if x in v]
+            pre = [c for c, v in nombres[e].items() if any(y.startswith(x + " ") or x.startswith(y + " ") for y in v)]
+            k = ex[0] if len(ex) == 1 else pre[0] if not ex and len(pre) == 1 else None
+        rows.append({"cve_entidad": e, "cve_municipio": clave, "nombre_imss": nom, "clave_geo": k, "fila": i})
+    df = pd.DataFrame(rows).drop_duplicates(["cve_entidad", "cve_municipio"])
+    df["clave_geo"] = df.clave_geo.astype("Int64")
+    _exigir_calificados(df.clave_geo.dropna(), "Diccionario del IMSS")
+    return df
+
+
+def imss_mun() -> pd.DataFrame:
+    """Puestos de trabajo y salario promedio por municipio al cierre de diciembre -> imss_mun.csv (clave_geo, anio, puestos,
+    salario_promedio) e imss_control.csv (total del archivo y lo asignado, por año y entidad).
+
+    IMSS, datos abiertos, 'Asegurados en el IMSS' (https://datos.imss.gob.mx/dataset/asg-AAAA), archivo del 31 de diciembre.
+    Puestos de trabajo = suma de 'ta' (asegurados asociados a un empleo). Salario promedio = suma de 'masa_sal_ta' / suma de
+    'ta_sal' (salario base de cotización diario). Verificado el 2026-12-28: diciembre de 2025 da 22,517,076 puestos y
+    $627.87 en el país, igual que el tablero público del IMSS."""
+    urls = dict(ediciones.cargar()["imss"])
+    desde = load_config()["nacional"]["imss_desde"]
+    from datetime import datetime
+    fallas = []
+    cache = PN / "imss_sumas.csv"
+    hechos = pd.read_csv(cache, dtype={"cve_municipio": str}, keep_default_na=False) if cache.exists() else None
+    partes = []
+    for y in range(desde, datetime.now().year):
+        try:
+            p = ultima_version(f"imss/asg-{y}-12-31.csv.gz")
+            if p is None:
+                url = urls.get(str(y)) or ediciones.imss_diciembre(y)
+                if url is None:
+                    if y < datetime.now().year - 1:
+                        fallas.append(f"{y}: el IMSS no enlaza el archivo de diciembre")
+                    continue                   # diciembre del último año todavía no se publica
+                p = _imss_archivo(y, url)
+            crudo = _rel(p)
+            if hechos is not None and (hechos.archivo_crudo == crudo).any():
+                partes.append(hechos[hechos.archivo_crudo == crudo])
+            else:
+                partes.append(_imss_sumas(p).assign(anio=y, archivo_crudo=crudo))
+                pd.concat(partes, ignore_index=True).to_csv(cache, index=False, encoding="utf-8")
+        except Exception as e:                 # un año que falla no detiene a los demás; se reintenta en la siguiente corrida
+            fallas.append(f"{y}: {e}")
+    if not partes:
+        raise ValueError("IMSS: no se pudo obtener ningún año. " + "; ".join(fallas))
+    s = pd.concat(partes, ignore_index=True)
+    s.to_csv(cache, index=False, encoding="utf-8")
+    s = s.merge(imss_claves()[["cve_entidad", "cve_municipio", "clave_geo"]], how="left", on=["cve_entidad", "cve_municipio"])
+    con = s[s.clave_geo.notna()]
+    g = con.groupby(["clave_geo", "anio"]).agg(ta=("ta", "sum"), ta_sal=("ta_sal", "sum"), masa=("masa_sal_ta", "sum"),
+                                               claves=("cve_municipio", lambda x: ", ".join(sorted(x))),
+                                               ent=("cve_entidad", "first"), crudo=("archivo_crudo", "first")).reset_index()
+    df = pd.DataFrame({"clave_geo": g.clave_geo.astype(int), "anio": g.anio.astype(int), "puestos": g.ta.astype(int),
+                       "salario_promedio": (g.masa / g.ta_sal.where(g.ta_sal > 0))})
+    ctl = s.assign(asignado=s.ta.where(s.clave_geo.notna(), 0)).groupby(["anio", "cve_entidad"])
+    ctl = ctl.agg(puestos=("ta", "sum"), asignados=("asignado", "sum"), con_salario=("ta_sal", "sum"), masa=("masa_sal_ta", "sum"))
+    ctl.reset_index().to_csv(PN / "imss_control.csv", index=False, encoding="utf-8")
+    lin = []
+    for r in g.itertuples():
+        filas = f"filas con cve_entidad={r.ent} y cve_municipio en ({r.claves})"
+        base = {"clave": int(r.clave_geo), "anio": int(r.anio), "archivo_crudo": r.crudo}
+        lin += [{**base, "columna": "puestos", "ubicacion": f"{filas}: suma de 'ta'"},
+                {**base, "columna": "salario_promedio", "ubicacion": f"{filas}: suma de 'masa_sal_ta' / suma de 'ta_sal'"}]
+    _save(df, "imss_mun.csv", lin)
+    if fallas:
+        raise ValueError("IMSS: faltan años. " + "; ".join(fallas))
+    return df

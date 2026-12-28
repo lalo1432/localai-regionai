@@ -1,10 +1,11 @@
-"""Arma LocalAI nacional (89 municipios, columnas 2024 y 2025) y RegionAI (32 entidades + Nacional, columnas
+"""Arma LocalAI nacional (todos los municipios de INEGI, columnas 2024 y 2025) y RegionAI (32 entidades + Nacional, columnas
 2015-2025). Igual que build_workbook: insumos en celdas de captura (texto azul), todo lo derivado con fórmulas.
 La metodología del PIB municipal es fija (PIBM = %VACB × PIBE de su estado; crecimiento real con PIBE a
 precios de 2018), aplicada a cada municipio con el VACB y el PIBE de SU entidad.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -15,10 +16,22 @@ from openpyxl.workbook.properties import CalcProperties
 
 from .build_workbook import BAND, BLK, BLUE, FONT, GRN, HDR, HFONT, YEL
 from .common import MANIFEST, ROOT, base_name, load_config
-from .nacional import ENTIDADES, RS_INDICE, RS_NA, load, municipios
+from .geografia import CENTRO_COMPARTIDO, NUEVOS, RELLENAR, fuentes_ref
+from .nacional import (CENTROS_AMBIGUOS, CENTROS_VARIOS, ENTIDADES, RS_INDICE, RS_NA, anios_turismo, imss_claves, load,
+                       municipios)
 
 THIN = Border(bottom=Side(style="thin", color="9BB7CF"))
 NOTE = Font(name=FONT, size=9, italic=True)
+SI_FITCH = PatternFill("solid", fgColor="C6E0B4")
+FITCH = "Calificado por Fitch"
+# Motivos de celda vacía en municipios no calificados: la fuente no trae el dato y no se estima.
+SIN_DATO = "la fuente no publica el dato de esos municipios"
+CONFID = "INEGI no publica el VACB por confidencialidad o el municipio no está en el censo"
+IMSS_CDMX = "el IMSS no separa la Ciudad de México por alcaldía"
+IMSS_SIN = "el IMSS no registra puestos en ese municipio y año"
+IMSS_CLAVE = "ninguna clave del IMSS corresponde con certeza a ese municipio"
+SIN_SUPERFICIE = "INEGI todavía no publica la superficie de ese municipio"
+IMSS_FALTA = "falta descargar el archivo del IMSS de ese año"
 
 
 class Libro:
@@ -62,6 +75,8 @@ class Libro:
         base = man.archivo.astype(str).map(base_name)
         ultimo = base.to_frame("b").assign(i=range(len(man))).groupby("b").i.max()
         man["vigente"] = ["Sí" if ultimo[b] == i else "No (hay versión más reciente)" for i, b in enumerate(base)]
+        # documentos que se capturaron una sola vez en referencia/ (no se descargan en cada computadora)
+        man = pd.concat([man, fuentes_ref().assign(vigente="Sí (capturado una vez en la carpeta referencia)")], ignore_index=True)
         for j, h in enumerate(man.columns, 1):
             c = fu.cell(1, j, h)
             c.font, c.fill = HFONT, HDR
@@ -70,44 +85,81 @@ class Libro:
                 fu.cell(i, j, None if pd.isna(v) else v).font = Font(name=FONT, size=9)
         for col, w in zip("ABCDEFGH", [42, 30, 70, 22, 66, 11, 50, 16]):
             fu.column_dimensions[col].width = w
-        self.wb.create_sheet("Validaciones")["A1"] = "Se llena al correr validate_nacional.py"
+        va = self.wb.create_sheet("Validaciones")
+        va["A1"] = "Se llena al correr validate_nacional.py"
+        va.sheet_state = "hidden"          # se ve con clic derecho en cualquier pestaña > Mostrar
 
-    def save(self, out: Path, nombre_capturas: str):
+    def save(self, out: Path, nombre_capturas: str | None):
         self.wb.calculation = CalcProperties(fullCalcOnLoad=True)
         self.wb.save(out)
+        if nombre_capturas is None:
+            return
         pd.DataFrame(self.capturas).to_csv(out.parent / nombre_capturas, index=False)
 
 
+def _fijas(ws, r: int, m) -> None:
+    """Clave_GEO, municipio, estado y 'Calificado por Fitch' (Sí, en verde, o No). La clave es numérica como en la base y
+    se muestra con los 5 dígitos de INEGI (04002)."""
+    for j, v in enumerate([int(m.clave_geo), m.municipio, m.estado, "Sí" if m.calificado else "No"], 1):
+        ws.cell(r, j, v).font = BLK
+    ws.cell(r, 1).number_format = "00000"
+    ws.cell(r, 4).alignment = Alignment(horizontal="center")
+    if m.calificado:
+        ws.cell(r, 4).fill = SI_FITCH
+
+
+def anios_imss() -> list[int]:
+    """Años de la pestaña Empleo Salario: de nacional.imss_desde al último diciembre descargado (crece solo). Si falta uno
+    intermedio, se queda en la lista para que se vea el hueco."""
+    d = load("imss_mun.csv")
+    ini = load_config()["nacional"]["imss_desde"]
+    fin = int(d.anio.max()) if d is not None and len(d) else datetime.now().year - 2
+    return list(range(ini, fin + 1))
+
+
+_IDX: dict = {}      # índices de búsqueda por tabla; se guarda la tabla para que su id no se reutilice
+
+
 def _get(df, val, **k):
-    m = pd.Series(True, index=df.index)
-    for a, b in k.items():
-        m &= df[a] == b
-    s = df.loc[m, val]
-    return None if s.empty or pd.isna(s.iloc[0]) else s.iloc[0]
+    """Valor de la columna `val` en la fila que cumple k (None si no hay). Usa un índice: son miles de búsquedas."""
+    llaves = tuple(k)
+    if (id(df), val, llaves) not in _IDX:
+        d = df.drop_duplicates(list(llaves))
+        ks = zip(*(d[c] for c in llaves)) if len(d) else []
+        _IDX[(id(df), val, llaves)] = (df, dict(zip(ks, d[val])))
+    v = _IDX[(id(df), val, llaves)][1].get(tuple(k.values()))
+    return None if v is None or pd.isna(v) else v
 
 
 # =================================================================================================== LocalAI
-def build_localai(out: Path) -> dict:
+def build_localai(out: Path, mun: pd.DataFrame | None = None) -> dict:
+    """mun: None = todos los municipios. Con un subconjunto arma solo las pestañas con fórmulas (lo usa la validación
+    para recalcular una muestra con un motor independiente)."""
+    completo = mun is None
+    _IDX.clear()
     cfg = load_config()
     A = cfg["anios"]
     pob_y, pib_y, (t0, t1) = A["poblacion"], A["pib"], A["tmac_poblacion"]
     YL = cfg["nacional"]["anios_local"]
-    mun = municipios()
-    ents = sorted(mun.cve_ent.unique())
+    mun = municipios() if completo else mun
+    ents = [e for e in ENTIDADES if e]
     pob, pibe, ce, cee = load("pob_mun.csv"), load("pibe_ent.csv"), load("ce_mun.csv"), load("ce_ent.csv")
     ilmm, mp, rem = load("ilmm_mun.csv"), load("marg_pobreza_mun.csv"), load("remesas.csv")
     tc, tur = load("tipo_cambio.csv"), load("turismo.csv")
+    ge, gm, YT = load("geo_ent.csv"), load("geo_mun.csv"), anios_turismo()
+    rem = rem[rem.nivel == "mun"]
     B = Libro()
 
     # ---------------- Insumos
     ins = B.wb.active
     ins.title = "Insumos"
-    ins["A1"] = "Insumos estatales de LocalAI (89 municipios)"
+    ins["A1"] = f"Insumos estatales de LocalAI ({len(mun):,} municipios)"
     ins["A1"].font = Font(name=FONT, size=13, bold=True)
     ins["A2"] = "Texto azul = dato capturado de la fuente (ver Fuentes y lineage). Todo lo demás del libro son fórmulas."
     ins["A2"].font = NOTE
     H = (["Clave Ent", "Estado", "VACB estatal 2023 (MXN millones)", "UE estatales 2023"]
-         + [f"PIBE corrientes {y}" for y in pib_y] + [f"PIBE constantes 2018 {y}" for y in pib_y])
+         + [f"PIBE corrientes {y}" for y in pib_y] + [f"PIBE constantes 2018 {y}" for y in pib_y] + ["Superficie estatal (km2)"])
+    cSU = len(H)
     for j, h in enumerate(H, 1):
         c = ins.cell(4, j, h)
         c.font, c.fill = HFONT, HDR
@@ -129,6 +181,8 @@ def build_localai(out: Path) -> dict:
                   f"{ENTIDADES[e][0]} PIBE corrientes {y}", ("pibe_ent.csv", "pibe_corrientes"), int(e), y)
             B.cap(ins, r, cR[y], _get(pibe, "pibe_constantes_2018", cve_ent=e, anio=y), "#,##0.00",
                   f"{ENTIDADES[e][0]} PIBE constantes {y}", ("pibe_ent.csv", "pibe_constantes_2018"), int(e), y)
+        B.cap(ins, r, cSU, _get(ge, "superficie_km2", cve_ent=e), "#,##0.00", f"{ENTIDADES[e][0]} superficie",
+              ("geo_ent.csv", "superficie_km2"), int(e), None)
     r1 = r0 + len(ents) - 1
     KEY = f"Insumos!$A${r0}:$A${r1}"
 
@@ -148,7 +202,7 @@ def build_localai(out: Path) -> dict:
     # Turismo: una tabla por año con los centros que reportaron (centro -> municipio)
     TUR = {}
     col0 = 4
-    for k, y in enumerate(YL):
+    for k, y in enumerate(YT):
         c0 = col0 + k * 6
         ins.cell(rt, c0, f"Centros turísticos DataTur {y} (solo los que reportaron)").font = Font(name=FONT, bold=True)
         for j, h in enumerate(["Centro", "Clave_GEO", "Llegada de turistas", "Cuartos ocupados", "Cuartos disponibles"]):
@@ -164,7 +218,7 @@ def build_localai(out: Path) -> dict:
         last = rt + 1 + max(len(t), 1)
         rng = lambda j: f"Insumos!${L(c0 + j)}${rt + 2}:${L(c0 + j)}${last}"  # noqa: E731
         TUR[y] = {"clave": rng(1), "lleg": rng(2), "ocu": rng(3), "dis": rng(4)}
-    nr = rt + 3 + max(len(tur[(tur.nivel == "centro")]) // 2, 4)
+    nr = rt + 3 + max(tur[tur.nivel == "centro"].groupby("anio").size().max(), 4)
     for i, tx in enumerate([
         "Metodología PIB municipal: PIBMun = %VACB × PIBE. %VACB = VACB del municipio / VACB de SU estado",
         "(Censos Económicos 2024, ref. 2023). Nominal con PIBE corriente del estado; crecimiento real con PIBE a precios de 2018.",
@@ -178,7 +232,7 @@ def build_localai(out: Path) -> dict:
 
     # ---------------- Sociodemográficas
     sd = B.wb.create_sheet("Sociodemográficas", 0)
-    HS = (["Clave_GEO", "Municipio", "Estado"] + [f"Población {y}" for y in pob_y]
+    HS = (["Clave_GEO", "Municipio", "Estado", FITCH] + [f"Población {y}" for y in pob_y]
           + [f"Población TMAC ({str(t0)[2:]}-{str(t1)[2:]})"]
           + [f"Producto Interno Bruto Municipal (PIBM) {pib_y[0]} (MXN Millones)"]
           + [f"Producto Interno Bruto Municipal (PIBM) {y}" for y in pib_y[1:]]
@@ -188,8 +242,8 @@ def build_localai(out: Path) -> dict:
           + [f"Tasa de Desocupacion {y} (%)" for y in YL] + [f"Tasa de Informalidad {y} (%)" for y in YL]
           + ["Grado Marginación", "Población en Situación de Pobreza"])
     Libro.header(sd, HS)
-    cP = {y: 4 + i for i, y in enumerate(pob_y)}
-    cTp = 4 + len(pob_y)
+    cP = {y: 5 + i for i, y in enumerate(pob_y)}
+    cTp = 5 + len(pob_y)
     cPIB = {y: cTp + 1 + i for i, y in enumerate(pib_y)}
     cCR = {y: cPIB[pib_y[-1]] + i for i, y in enumerate(pib_y[1:], 1)}
     cTM = cCR[pib_y[-1]] + 1
@@ -200,14 +254,15 @@ def build_localai(out: Path) -> dict:
 
     # ---------------- Económicas
     ec = B.wb.create_sheet("Económicas", 1)
-    HE = (["Clave_GEO", "Municipio", "Estado", "VACB  2023 (MXN millones)", "VACB Municipal/VACB Estatal",
+    HE = (["Clave_GEO", "Municipio", "Estado", FITCH, "VACB  2023 (MXN millones)", "VACB Municipal/VACB Estatal",
            "Unidades Económicas como Porcentaje del Estado (%)"]
           + [f"Porcentaje de Ocupación Hotelera {y}" for y in YL] + [f"Llegada de Turistas {y}" for y in YL]
           + [f"Tipo de Cambio Promedio Anual {y} (MXN/USD)" for y in YL] + [f"PIBM {y} (USD millones)" for y in YL]
           + [f"Remesas {y} (USD millones)" for y in YL] + [f"Remesas a PIBM {y} (%)" for y in YL]
           + ["Unidades Económicas 2023"])
     Libro.header(ec, HE)
-    eO = {y: 7 + i for i, y in enumerate(YL)}
+    eV, eS, eU = 5, 6, 7
+    eO = {y: 8 + i for i, y in enumerate(YL)}
     eL = {y: eO[YL[-1]] + 1 + i for i, y in enumerate(YL)}
     eT = {y: eL[YL[-1]] + 1 + i for i, y in enumerate(YL)}
     eP = {y: eT[YL[-1]] + 1 + i for i, y in enumerate(YL)}
@@ -215,19 +270,20 @@ def build_localai(out: Path) -> dict:
     eRP = {y: eR[YL[-1]] + 1 + i for i, y in enumerate(YL)}
     eUE = eRP[YL[-1]] + 1
     n = len(mun)
-    ecA, ecE = f"'Económicas'!$A$2:$A${n + 1}", f"'Económicas'!$E$2:$E${n + 1}"
+    con_serie = set(rem[rem.remesas_usd_mill.notna()].clave.astype(int))
+    ecA, ecE = f"'Económicas'!$A$2:$A${n + 1}", f"'Económicas'!${L(eS)}$2:${L(eS)}${n + 1}"
     sdA = f"'Sociodemográficas'!$A$2:$A${n + 1}"
 
     for i, m in enumerate(mun.itertuples()):
         r = 2 + i
         c = int(m.clave_geo)
+        nodato = "" if m.calificado else SIN_DATO
         for ws in (sd, ec):
-            for j, v in enumerate([c, m.municipio, m.estado], 1):
-                ws.cell(r, j, v).font = BLK
+            _fijas(ws, r, m)
         # Socio
         for y in pob_y:
             B.cap(sd, r, cP[y], _get(pob, "poblacion", clave_geo=c, anio=y), "#,##0", f"{m.municipio} población {y}",
-                  ("pob_mun.csv", "poblacion"), c, y)
+                  ("pob_mun.csv", "poblacion"), c, y, motivo=nodato)
         a, b = L(cP[t0]), L(cP[t1])
         Libro.f(sd, r, cTp, f'=IFERROR((({b}{r}/{a}{r})^(1/{t1 - t0})-1)*100,"")', "0.00")
         share = f"INDEX({ecE},MATCH($A{r},{ecA},0))"
@@ -240,21 +296,22 @@ def build_localai(out: Path) -> dict:
         for y in YL:
             Libro.f(sd, r, cPC[y], f'=IFERROR({L(cPIB[y])}{r}*1000000/{L(cP[y])}{r},"")', "#,##0.00")
             B.cap(sd, r, cDE[y], _get(ilmm, "tasa_desocupacion", clave_geo=c, anio=y), "0.00",
-                  f"{m.municipio} desocupación {y}", ("ilmm_mun.csv", "tasa_desocupacion"), c, y)
+                  f"{m.municipio} desocupación {y}", ("ilmm_mun.csv", "tasa_desocupacion"), c, y, motivo=nodato)
             B.cap(sd, r, cIN[y], _get(ilmm, "tasa_informalidad", clave_geo=c, anio=y), "0.00",
-                  f"{m.municipio} informalidad {y}", ("ilmm_mun.csv", "tasa_informalidad"), c, y)
+                  f"{m.municipio} informalidad {y}", ("ilmm_mun.csv", "tasa_informalidad"), c, y, motivo=nodato)
         B.cap(sd, r, cMA, _get(mp, "grado_marginacion", clave_geo=c), "@", f"{m.municipio} marginación",
-              ("marg_pobreza_mun.csv", "grado_marginacion"), c, 2020)
+              ("marg_pobreza_mun.csv", "grado_marginacion"), c, 2020, motivo=nodato)
         B.cap(sd, r, cPO, _get(mp, "pobreza_pct", clave_geo=c), "0.00", f"{m.municipio} pobreza",
-              ("marg_pobreza_mun.csv", "pobreza_pct"), c, 2020)
+              ("marg_pobreza_mun.csv", "pobreza_pct"), c, 2020, motivo=nodato)
         for j in range(1, cPO + 1):
-            sd.cell(r, j).fill = BAND[i % 2]
+            if j != 4 or not m.calificado:
+                sd.cell(r, j).fill = BAND[i % 2]
             sd.cell(r, j).border = THIN
         # Económicas
-        B.cap(ec, r, 4, _get(ce, "vacb_2023", clave_geo=c), "#,##0.00", f"{m.municipio} VACB",
-              ("ce_mun.csv", "vacb_2023"), c, None, motivo="confidencial en el censo")
-        Libro.f(ec, r, 5, f'=IFERROR(D{r}/{ent(3, r)},"")', "0.00%")
-        Libro.f(ec, r, 6, f'=IFERROR({L(eUE)}{r}/{ent(4, r)},"")', "0.00%")
+        B.cap(ec, r, eV, _get(ce, "vacb_2023", clave_geo=c), "#,##0.00", f"{m.municipio} VACB",
+              ("ce_mun.csv", "vacb_2023"), c, None, motivo="confidencial en el censo" if m.calificado else CONFID)
+        Libro.f(ec, r, eS, f'=IF({L(eV)}{r}="","",IFERROR({L(eV)}{r}/{ent(3, r)},""))', "0.00%")
+        Libro.f(ec, r, eU, f'=IF({L(eUE)}{r}="","",IFERROR({L(eUE)}{r}/{ent(4, r)},""))', "0.00%")
         for y in YL:
             t = TUR[y]
             hay = f"COUNTIF({t['clave']},$A{r})"
@@ -263,48 +320,65 @@ def build_localai(out: Path) -> dict:
             Libro.f(ec, r, eT[y], f"={TC[y]}", "0.0000")
             Libro.f(ec, r, eP[y], f'=IFERROR(INDEX(\'Sociodemográficas\'!${L(cPIB[y])}$2:${L(cPIB[y])}${n + 1},'
                                   f'MATCH($A{r},{sdA},0))/{L(eT[y])}{r},"")', "#,##0.00")
-            B.cap(ec, r, eR[y], _get(rem[rem.nivel == "mun"], "remesas_usd_mill", clave=c, anio=y), "#,##0.00",
+            B.cap(ec, r, eR[y], _get(rem, "remesas_usd_mill", clave=c, anio=y), "#,##0.00",
                   f"{m.municipio} remesas {y}", ("remesas.csv", "remesas_usd_mill"), c, y,
-                  motivo="sin serie en Banxico CE166" if c == 23010 else "")
+                  motivo="sin serie en Banxico CE166" if c not in con_serie else nodato)
             Libro.f(ec, r, eRP[y], f'=IF({L(eR[y])}{r}="","",IFERROR({L(eR[y])}{r}/{L(eP[y])}{r},""))', "0.00%")
-        B.cap(ec, r, eUE, _get(ce, "ue_2023", clave_geo=c), "#,##0", f"{m.municipio} UE", ("ce_mun.csv", "ue_2023"), c, None)
+        B.cap(ec, r, eUE, _get(ce, "ue_2023", clave_geo=c), "#,##0", f"{m.municipio} UE", ("ce_mun.csv", "ue_2023"), c, None,
+              motivo=nodato)
         for j in range(1, eUE + 1):
             ec.cell(r, j).border = Border(bottom=Side(style="thin", color="D9D9D9"))
 
-    for ws, last, wid in ((sd, cPO, [10, 40, 18]), (ec, eUE, [10, 40, 18])):
+    for ws, last, wid in ((sd, cPO, [10, 40, 18, 12]), (ec, eUE, [10, 40, 18, 12])):
         ws.auto_filter.ref = f"A1:{L(last)}{n + 1}"
-        ws.freeze_panes = "D2"
+        ws.freeze_panes = "E2"
         for j in range(1, last + 1):
-            ws.column_dimensions[L(j)].width = wid[j - 1] if j <= 3 else 13
+            ws.column_dimensions[L(j)].width = wid[j - 1] if j <= 4 else 13
 
-    # ---------------- Empleo Salario (IMSS pospuesto)
+    cols = {"pob": cP, "pib": cPIB, "cr": cCR, "tmac": cTM, "pc": cPC, "tmac_pob": cTp, "des": cDE, "inf": cIN, "pobreza": cPO,
+            "eV": eV, "eS": eS, "eU": eU, "eUE": eUE, "eO": eO, "eL": eL, "eT": eT, "eP": eP, "eR": eR, "eRP": eRP}
+    if not completo:
+        _hoja_rezago_eic(B, [(int(m.clave_geo), m) for m in mun.itertuples()], "mun", ["Clave_GEO", "Municipio", "Estado", FITCH], 2)
+        cols["geo"] = _hoja_geo_mun(B, mun, gm, YT, TUR, lambda r: ent(cSU, r), 3)
+        B.save(out, None)
+        return {"cols": cols, "wb": B.wb}
+
+    # ---------------- Empleo Salario (IMSS, diciembre de cada año). Las columnas A-E son las de la base
     es = B.wb.create_sheet("Empleo Salario", 2)
     TNR = Font(name="Times New Roman", size=11)
-    for j, h in enumerate(["Clave_GEO", "Municipio", "Año", "Puestos de Trabajo", "Salario Promedio"], 1):
+    for j, h in enumerate(["Clave_GEO", "Municipio", "Año", "Puestos de Trabajo", "Salario Promedio", "Estado", FITCH], 1):
         es.cell(1, j, h).font = TNR
+    imss, AI = load("imss_mun.csv"), anios_imss()
+    con = set() if imss is None else set(imss.anio)
+    conocidos = set() if imss is None else set(imss_claves().clave_geo.dropna())
     r = 2
     for m in mun.itertuples():
-        for y in A["imss"]:
-            es.cell(r, 1, int(m.clave_geo)).font = TNR
-            es.cell(r, 2, m.municipio).font = TNR
-            es.cell(r, 3, y).font = TNR
-            for col, campo in ((4, "puestos"), (5, "salario_promedio")):
-                B.cap(es, r, col, None, "0", f"{m.municipio} {campo} {y}", ("imss", campo), int(m.clave_geo), y,
-                      motivo="IMSS pospuesto por el responsable")
+        c = int(m.clave_geo)
+        for y in AI:
+            for j, v in ((1, c), (2, m.municipio), (3, y), (6, m.estado), (7, "Sí" if m.calificado else "No")):
+                es.cell(r, j, v).font = TNR
+            es.cell(r, 1).number_format = "00000"
+            motivo = IMSS_FALTA if y not in con else IMSS_CDMX if m.cve_ent == 9 else IMSS_SIN if c in conocidos else IMSS_CLAVE
+            for col, campo, fmt in ((4, "puestos", "#,##0"), (5, "salario_promedio", "0.00")):
+                B.cap(es, r, col, _get(imss, campo, clave_geo=c, anio=y) if y in con else None, fmt,
+                      f"{m.municipio} {campo} {y}", ("imss_mun.csv", campo), c, y, motivo=motivo)
             r += 1
     es.freeze_panes = "A2"
-    re_cols = _hoja_rezago_eic(B, [(int(m.clave_geo), [int(m.clave_geo), m.municipio, m.estado]) for m in mun.itertuples()],
-                               "mun", ["Clave_GEO", "Municipio", "Estado"], 3)
-    _hoja_notas(B.wb, "Notas para el revisor · LocalAI (89 municipios)", notas_localai(mun), 4)
+    es.auto_filter.ref = f"A1:G{r - 1}"
+    for col, w in zip("ABCDEFG", [11, 40, 8, 20, 18, 20, 20]):
+        es.column_dimensions[col].width = w
+    re_cols = _hoja_rezago_eic(B, [(int(m.clave_geo), m) for m in mun.itertuples()],
+                               "mun", ["Clave_GEO", "Municipio", "Estado", FITCH], 3)
+    cols["geo"] = _hoja_geo_mun(B, mun, gm, YT, TUR, lambda r: ent(cSU, r), 4)
+    _hoja_notas(B.wb, f"Notas para el revisor · LocalAI ({len(mun):,} municipios)", notas_localai(mun), 5)
     B.fuentes()
     B.save(out, "capturas_localai.csv")
-    return {"faltantes": B.faltantes, "capturas": B.capturas,
-            "cols": {"pob": cP, "pib": cPIB, "cr": cCR, "tmac": cTM, "pc": cPC, "tmac_pob": cTp, "des": cDE,
-                     "inf": cIN, "re": re_cols, "eO": eO, "eL": eL, "eT": eT, "eP": eP, "eR": eR, "eRP": eRP}}
+    return {"faltantes": B.faltantes, "capturas": B.capturas, "cols": {**cols, "re": re_cols}, "wb": B.wb}
 
 
 # =================================================================================================== RegionAI
 def build_regionai(out: Path) -> dict:
+    _IDX.clear()
     cfg = load_config()
     Y = cfg["nacional"]["anios_regionai"]
     YP = [y for y in Y if y in (2016, 2018, 2020, 2022, 2024)]
@@ -457,8 +531,10 @@ def build_regionai(out: Path) -> dict:
         ws.column_dimensions["B"].width = 22
         for j in range(3, last + 1):
             ws.column_dimensions[L(j)].width = 13
-    re_cols = _hoja_rezago_eic(B, [(e, [f"{e:02d}", ENTIDADES[e][0]]) for e in ents], "ent", ["Id", "Entidad Federativa"], 2)
-    _hoja_notas(B.wb, "Notas para el revisor · RegionAI (32 entidades y Nacional)", notas_regionai(), 3)
+    it_cols = _hoja_itaee(B, ents, Y, 2)
+    re_cols = _hoja_rezago_eic(B, [(e, [f"{e:02d}", ENTIDADES[e][0]]) for e in ents], "ent", ["Id", "Entidad Federativa"], 3)
+    geo_cols = _hoja_geo_ent(B, ents, 4)
+    _hoja_notas(B.wb, "Notas para el revisor · RegionAI (32 entidades y Nacional)", notas_regionai(), 5)
     _tabla_ied_original(B, eIE)
     _tabla_ied_componentes(B)
     B.fuentes()
@@ -466,7 +542,75 @@ def build_regionai(out: Path) -> dict:
     return {"faltantes": B.faltantes, "capturas": B.capturas,
             "cols": {"sP": sP, "sPM": sPM, "sR": sR, "sCR": sCR, "sN": sN, "sPC": sPC, "sD": sD, "sI": sI, "sPO": sPO,
                      "eRP": eRP, "eXP": eXP, "eIP": eIP, "eLL": eLL, "eOC": eOC, "eTC": eTC, "eUS": eUS,
-                     "eRE": eRE, "eEX": eEX, "eIE": eIE, "r0": r0, "iO": iO, "iD": iD, "re": re_cols}}
+                     "eRE": eRE, "eEX": eEX, "eIE": eIE, "r0": r0, "iO": iO, "iD": iD, "re": re_cols, "it": it_cols, "geo": geo_cols}}
+
+
+# =================================================================================================== ITAEE
+HOJA_ITAEE = "ITAEE"
+
+
+def _hoja_itaee(B: "Libro", ents: list[int], Y: list[int], pos: int) -> dict:
+    """ITAEE por entidad: primero los crecimientos (fórmulas) y a la derecha los índices de INEGI (captura). Los trimestres
+    llegan hasta el último publicado, así que la pestaña crece sola."""
+    d = load("itaee_ent.csv")
+    d = pd.DataFrame(columns=["cve_ent", "anio", "periodo", "indice"]) if d is None else d
+    hay = set(zip(d.anio, d.periodo))
+    trim = sorted((y, p) for y, p in hay if p in ("T1", "T2", "T3", "T4") and y >= Y[0] - 1)
+    ya = [Y[0] - 1] + [y for y in Y]
+    ult = trim[-1][0] if trim else Y[-1]
+    parcial = [(ult, p) for y, p in trim if y == ult] if (ult, "A") not in hay and trim else []     # año en curso
+    nt = lambda y, p: f"{p[1]}T {y}"  # noqa: E731
+    col, c = {}, 3
+    H = ["Id", "Entidad Federativa"]
+    for y in Y:
+        col[("ca", y)], c = c, c + 1
+        H.append(f"Crecimiento anual del ITAEE {y} (%)")
+    if parcial:
+        col[("cp", ult)], c = c, c + 1
+        H.append(f"Crecimiento acumulado {nt(*parcial[0])} a {nt(*parcial[-1])} vs. mismo periodo de {ult - 1} (%)")
+    for y, p in trim:
+        if y >= Y[0]:
+            col[("ct", y, p)], c = c, c + 1
+            H.append(f"Variación anual {nt(y, p)} (%)")
+    for y in ya:
+        col[("ia", y)], c = c, c + 1
+        H.append(f"Índice anual {y} (2018=100)")
+    for y, p in trim:
+        col[("it", y, p)], c = c, c + 1
+        H.append(f"Índice {nt(y, p)} (2018=100)")
+    ws = B.wb.create_sheet(HOJA_ITAEE, pos)
+    Libro.header(ws, H, 84)
+    for i, e in enumerate(ents):
+        r, nom = 2 + i, ENTIDADES[e][0]
+        x = lambda k, r=r: f"{L(col[k])}{r}"  # noqa: E731
+        for j, v in ((1, f"{e:02d}"), (2, nom)):
+            ws.cell(r, j, v).font = BLK
+        for y in ya:
+            B.cap(ws, r, col[("ia", y)], _get(d, "indice", cve_ent=e, anio=y, periodo="A"), "0.0", f"{nom} ITAEE índice anual {y}",
+                  ("itaee_ent.csv", "indice:A"), e, y, motivo="falta itaee_ent.csv")
+        for y, p in trim:
+            B.cap(ws, r, col[("it", y, p)], _get(d, "indice", cve_ent=e, anio=y, periodo=p), "0.0", f"{nom} ITAEE índice {nt(y, p)}",
+                  ("itaee_ent.csv", f"indice:{p}"), e, y, motivo="falta itaee_ent.csv")
+        for y in Y:
+            Libro.f(ws, r, col[("ca", y)], f'=IFERROR(({x(("ia", y))}/{x(("ia", y - 1))}-1)*100,"")', "0.0")
+        for y, p in trim:
+            if y >= Y[0]:
+                Libro.f(ws, r, col[("ct", y, p)], f'=IFERROR(({x(("it", y, p))}/{x(("it", y - 1, p))}-1)*100,"")', "0.0")
+        if parcial:
+            a, b = ("+".join(x(("it", y, p)) for _, p in parcial) for y in (ult, ult - 1))
+            Libro.f(ws, r, col[("cp", ult)], f'=IFERROR((({a})/({b})-1)*100,"")', "0.0")
+        for j in range(1, c):
+            ws.cell(r, j).border = THIN
+    for i, tx in enumerate(["INEGI, Indicador Trimestral de la Actividad Económica Estatal (ITAEE), total de la economía, series originales, base 2018=100.",
+                            "Es un índice de volumen físico: mide la evolución de cada entidad y no sirve para comparar el tamaño entre entidades.",
+                            "INEGI revisa trimestres anteriores en cada publicación."]):
+        ws.cell(len(ents) + 3 + i, 2, tx).font = NOTE
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = f"A1:{L(c - 1)}{len(ents) + 1}"
+    ws.column_dimensions["A"].width, ws.column_dimensions["B"].width = 5, 22
+    for j in range(3, c):
+        ws.column_dimensions[L(j)].width = 13
+    return col
 
 
 # =================================================================================================== Rezago y EIC
@@ -507,32 +651,41 @@ CV_MOD, CV_BAJA = PatternFill("solid", fgColor="FFF2CC"), PatternFill("solid", f
 
 
 def _hoja_rezago_eic(B: "Libro", filas: list[tuple[int, list]], nivel: str, fijos: list[str], pos: int) -> dict:
-    """Pestaña con Rezago Social 2025 y la EIC 2025 (INEGI). filas = [(clave, valores de las columnas fijas)].
+    """Pestaña con Rezago Social 2025 y la EIC 2025 (INEGI). filas = [(clave, valores de las columnas
+    fijas)]; en LocalAI, en vez de los valores va la fila del municipio.
     El color de relleno marca la precisión que INEGI asigna a cada estimación de la EIC según su CV."""
     rs, eic = load("rezago_social.csv"), load("eic2025.csv")
     rs = {} if rs is None else rs[rs.nivel == nivel].set_index("clave").to_dict("index")
     eic = {} if eic is None else eic[eic.nivel == nivel].set_index(["clave", "indicador"])[["valor", "cv"]].to_dict("index")
+    insuf = {c for (c, _), x in eic.items() if pd.isna(x["valor"])}       # municipios con muestra insuficiente
     ws = B.wb.create_sheet(HOJA_RE, pos)
     Libro.header(ws, fijos + [t for _, t, _ in COLS_RS + COLS_EIC], 84)
     n0 = len(fijos)
     col = {k: n0 + i for i, (k, _, _) in enumerate(COLS_RS + COLS_EIC, 1)}
     for i, (c, vals) in enumerate(filas):
-        r, nom = 2 + i, vals[1]
-        for j, v in enumerate(vals, 1):
-            ws.cell(r, j, v).font = BLK
+        r, falta_rs, falta_eic = 2 + i, "falta rezago_social.csv", "falta eic2025.csv"
+        if nivel == "mun":
+            nom = vals.municipio
+            _fijas(ws, r, vals)
+            if not vals.calificado:
+                falta_rs = falta_eic = SIN_DATO
+        else:
+            nom = vals[1]
+            for j, v in enumerate(vals, 1):
+                ws.cell(r, j, v).font = BLK
         for k, t, fmt in COLS_RS:
             hay = c in rs
             na = hay and pd.isna(rs[c][k])
             nac = c == 0 and k in RS_INDICE      # INEGI no calcula índice, grado ni lugar para el Nacional
             B.cap(ws, r, col[k], rs[c][k] if hay else None, fmt, f"{nom} {t}", ("rezago_social.csv", k), c, 2025,
-                  obligatorio=not nac, motivo=RS_NA if na else "falta rezago_social.csv")
+                  obligatorio=not nac, motivo=RS_NA if na else falta_rs)
         for k, t, fmt in COLS_EIC:
             if k == "superior":
                 a, b, d = (f"{L(col[x])}{r}" for x in ("licenciatura", "maestria", "doctorado"))
                 Libro.f(ws, r, col[k], f'=IF(COUNT({a},{b},{d})<3,"",{a}+{b}+{d})', fmt)
                 continue
             x = eic.get((c, k), {"valor": None, "cv": None})
-            cel = B.cap(ws, r, col[k], x["valor"], fmt, f"{nom} {t}", ("eic2025.csv", k), c, 2025, motivo="falta eic2025.csv")
+            cel = B.cap(ws, r, col[k], x["valor"], fmt, f"{nom} {t}", ("eic2025.csv", k), c, 2025, motivo=RS_NA if c in insuf else falta_eic)
             if x["cv"] is not None and x["cv"] >= 15:
                 cel.fill = CV_BAJA if x["cv"] >= 30 else CV_MOD
         for j in range(1, col["doctorado"] + 1):
@@ -552,8 +705,105 @@ def _hoja_rezago_eic(B: "Libro", filas: list[tuple[int, list]], nivel: str, fijo
     ws.freeze_panes = f"{L(n0 + 1)}2"
     ws.auto_filter.ref = f"A1:{L(col['doctorado'])}{len(filas) + 1}"
     for j in range(1, col["doctorado"] + 1):
-        ws.column_dimensions[L(j)].width = 15 if j > n0 else ([10, 40, 18] if n0 == 3 else [5, 22])[j - 1]
+        ws.column_dimensions[L(j)].width = 15 if j > n0 else ([10, 40, 18, 12] if n0 == 4 else [5, 22])[j - 1]
     return col
+
+
+HOJA_GEO, HOJA_GEO_ENT = "Geografía y Turismo", "Geografía"
+ROJO = PatternFill("solid", fgColor="FF7C80")
+
+
+def _hoja_geo_mun(B: "Libro", mun, gm, YT: list[int], TUR: dict, sup_estado, pos: int) -> dict:
+    """LocalAI: superficie, región, metrópoli, frontera, centro turístico y turismo por año. Un municipio que todavía no se ha
+    clasificado va en rojo con 'Rellenar manualmente' (se llena en municipios_nuevos.xlsx, no aquí)."""
+    ws = B.wb.create_sheet(HOJA_GEO, pos)
+    fijas = ["Clave_GEO", "Municipio", "Estado", FITCH, "Región", "Superficie (km2)", "Porcentaje de su Estado (%)", "Tipo de Zona Urbana",
+             "Nombre de Zona Metropolitana", "Franja Fronteriza", "País con el que Comparte Frontera", "Centro Turístico al que Pertenece"]
+    Libro.header(ws, fijas + [f"Porcentaje Ocupación Hotelera {y}" for y in YT] + [f"Llegada de Turistas {y}" for y in YT])
+    n0, n = len(fijas), len(mun)
+    col = {"sup": 6, "pct": 7, "ocu": {y: n0 + 1 + i for i, y in enumerate(YT)}, "lleg": {y: n0 + len(YT) + 1 + i for i, y in enumerate(YT)}}
+    ult = n0 + 2 * len(YT)
+    G = gm.astype(object).where(gm.notna(), None).set_index("clave_geo").to_dict("index")
+    for i, m in enumerate(mun.itertuples()):
+        r, c = 2 + i, int(m.clave_geo)
+        g = G[c]
+        _fijas(ws, r, m)
+        for j, campo, fmt in ((5, "region", "@"), (6, "superficie_km2", "#,##0.00"), (8, "tipo_zona", "@"), (9, "nombre_zona", "@"),
+                              (10, "franja", "@"), (11, "paises", "@"), (12, "centro", "@")):
+            B.cap(ws, r, j, g[campo], fmt, f"{m.municipio} {campo}", ("geo_mun.csv", campo), c, None,
+                  obligatorio=campo in ("region", "superficie_km2", "franja"), motivo=SIN_SUPERFICIE if j == 6 else "")
+        Libro.f(ws, r, 7, f'=IF(F{r}="","",F{r}/{sup_estado(r)})', "0.00%")
+        for y in YT:
+            t = TUR[y]
+            hay = f"COUNTIF({t['clave']},$A{r})"
+            Libro.f(ws, r, col["ocu"][y], f'=IF({hay}=0,"",SUMIF({t["clave"]},$A{r},{t["ocu"]})/SUMIF({t["clave"]},$A{r},{t["dis"]}))', "0.0%")
+            Libro.f(ws, r, col["lleg"][y], f'=IF({hay}=0,"",SUMIF({t["clave"]},$A{r},{t["lleg"]}))', "#,##0")
+        for j in range(1, ult + 1):
+            x = ws.cell(r, j)
+            x.border = THIN
+            if g["revisar"]:
+                x.fill = ROJO
+        ws.cell(r, 10).alignment = Alignment(horizontal="center")
+    ws.freeze_panes = "E2"
+    ws.auto_filter.ref = f"A1:{L(ult)}{n + 1}"
+    for j in range(1, ult + 1):
+        ws.column_dimensions[L(j)].width = [10, 40, 18, 12, 14, 13, 13, 22, 44, 12, 22, 40][j - 1] if j <= n0 else 13
+    return col
+
+
+def _hoja_geo_ent(B: "Libro", ents: list[int], pos: int) -> dict:
+    """RegionAI: superficie, municipios, capital y frontera de cada entidad. El Nacional suma los municipios con fórmula."""
+    ws = B.wb.create_sheet(HOJA_GEO_ENT, pos)
+    H = ["Id", "Entidad Federativa", "Superficie (km2)", "Porcentaje Nacional (%)", "Número de Municipios", "Capital", "Franja Fronteriza",
+         "Tipo de Frontera", "País(es) con los que Comparte Frontera"]
+    Libro.header(ws, H)
+    g = load("geo_ent.csv")
+    g = g.astype(object).where(g.notna(), None).set_index("cve_ent").to_dict("index")
+    fin = len(ents) + 1
+    for i, e in enumerate(ents):
+        r, nom, x = 2 + i, ENTIDADES[e][0], g[e]
+        ws.cell(r, 1, f"{e:02d}").font = BLK
+        ws.cell(r, 2, nom).font = BLK
+        B.cap(ws, r, 3, x["superficie_km2"], "#,##0.00", f"{nom} superficie", ("geo_ent.csv", "superficie_km2"), e, None)
+        Libro.f(ws, r, 4, f"=C{r}/C$2*100", "0.00")
+        if e:
+            B.cap(ws, r, 5, x["municipios"], "#,##0", f"{nom} municipios", ("geo_ent.csv", "municipios"), e, None)
+            B.cap(ws, r, 6, x["capital"], "@", f"{nom} capital", ("geo_ent.csv", "capital"), e, None)
+            Libro.f(ws, r, 7, f'=IF(H{r}="","No","Sí")', "@")
+            B.cap(ws, r, 8, x["tipo_frontera"], "@", f"{nom} tipo de frontera", ("geo_ent.csv", "tipo_frontera"), e, None, obligatorio=False)
+            B.cap(ws, r, 9, x["paises"], "@", f"{nom} países", ("geo_ent.csv", "paises"), e, None, obligatorio=False)
+        else:
+            Libro.f(ws, r, 5, f"=SUM(E{r + 1}:E{fin})", "#,##0")
+        for j in range(1, len(H) + 1):
+            ws.cell(r, j).border = THIN
+            ws.cell(r, j).fill = BAND[i % 2]
+    ws.freeze_panes = "C2"
+    ws.auto_filter.ref = f"A1:{L(len(H))}{fin}"
+    for col, w in zip("ABCDEFGHI", [5, 22, 15, 13, 13, 30, 13, 13, 30]):
+        ws.column_dimensions[col].width = w
+    return {"pct": 4, "mun": 5, "franja": 7}
+
+
+def _nota_geo_mun(mun) -> tuple[str, str, str, str]:
+    g = load("geo_mun.csv").fillna("")
+    z, rev = g[~g.revisar].tipo_zona.value_counts(), g[g.revisar]
+    pend = (f" Hay {len(rev)} municipios nuevos en rojo por rellenar: {', '.join(rev.municipio)}. Se llenan en {NUEVOS.name}, no en este libro."
+            if len(rev) else "")
+    return ("Geografía y Turismo",
+            f"{z.get('Zona metropolitana', 0)} municipios están en una zona metropolitana, {z.get('Metrópoli municipal', 0)} son metrópoli "
+            f"municipal y {z.get('Zona conurbada', 0)} están en una zona conurbada. {int((g.franja == 'Sí').sum())} colindan con otro país.{pend}",
+            "Tipo y nombre de zona: Metrópolis de México 2020, la delimitación oficial vigente. Franja Fronteriza dice Sí solo si el "
+            "municipio toca la línea; por eso Ensenada dice No aunque sea parte de la región fronteriza fiscal. Región: ocho regiones "
+            "usadas por la Secretaría de Salud; no hay una división única por ley. La superficie es la continental, sin islas. "
+            f"{' y '.join(CENTRO_COMPARTIDO)} son centros de varios municipios: se pone el nombre sin cifras, porque DataTur no las separa.",
+            "inegi/superficie_*.json; carpeta referencia (documentos en Fuentes); sectur, 5_1.xlsx. Checks 'Geografía'.")
+
+
+def _nota_geo_ent() -> tuple[str, str, str, str]:
+    return ("Geografía", "La Ciudad de México dice 'No aplica' en Capital y sus 16 demarcaciones se cuentan como municipios.",
+            "INEGI no le asigna capital. La superficie es la continental, sin islas. El número de municipios es el del catálogo vigente "
+            "de INEGI y se actualiza solo.",
+            "inegi/superficie_entidades.json; inegi/catalogo_municipios_*.json; Anuario 2023 de INEGI, cuadro 1.11. Checks 'Geografía'.")
 
 
 def _nota_rezago_eic() -> tuple[str, str, str, str]:
@@ -569,6 +819,14 @@ def _nota_rezago_eic() -> tuple[str, str, str, str]:
 
 
 # =================================================================================================== Actualización
+def _itaee_ultimo() -> str:
+    d = load("itaee_ent.csv")
+    if d is None:
+        return "(sin descargar)"
+    y, p = max((y, p) for y, p in zip(d.anio, d.periodo) if p.startswith("T"))
+    return f"último trimestre publicado: {y} {p[1]}T"
+
+
 def _hoja_actualizacion(wb):
     """Pestaña de control: ediciones vigentes de cada fuente y bitácora de revisiones. Texto, no datos de captura."""
     from datetime import datetime
@@ -595,6 +853,7 @@ def _hoja_actualizacion(wb):
     filas = [
         ("INEGI PIBE (tabulados)", f"último año publicado: {_pibe_ultimo_anio()}", vig("inegi/tabulados_PIBE.zip"),
          "URL fija; se compara SHA256 en cada revisión"),
+        ("INEGI ITAEE (tabulados)", _itaee_ultimo(), vig("inegi/tabulados_ITAEE.zip"), "URL fija; se compara SHA256 en cada revisión"),
         ("SE IED, cifras actualizadas", f"{ed['ied_ac']['anio']} {ed['ied_ac']['trim']}T", ed["ied_ac"]["url"],
          "página de la SE; se toma el trimestre más reciente"),
         ("SE IED, cifras originales", f"{ed['ied_or']['anio']} {ed['ied_or']['trim']}T", ed["ied_or"]["url"], "contraste en Notas"),
@@ -602,6 +861,11 @@ def _hoja_actualizacion(wb):
          "se prueba el trimestre siguiente en cada revisión"),
         ("INEGI ILMM (1er trimestre)", ", ".join(sorted(ed["ilmm"])), "; ".join(u.rsplit("/", 1)[1] for u in ed["ilmm"].values()),
          "una edición por año"),
+        ("IMSS puestos y salario (diciembre)", ", ".join(sorted(ed["imss"])) or "(sin descargar)",
+         "imss/asg-AAAA-12-31.csv.gz (datos.imss.gob.mx)", "se busca el diciembre siguiente en cada revisión"),
+        ("INEGI superficie", "continental, 2025", "inegi/superficie_*.json", "se vuelve a pedir solo si aparece un municipio nuevo"),
+        ("Región, metrópoli, capital y frontera", "capturado una vez", "carpeta referencia; documentos en Fuentes",
+         "no cambia solo; los municipios nuevos se marcan en rojo"),
         ("SECTUR DataTur, Compendio", str(ed["cetm"]["anio"]), ed["cetm"]["url"], "uno por año"),
         ("INEGI Pobreza multidimensional", str(ed["pm"]["anio"]), ed["pm"]["url"], "bienal"),
         ("INEGI ETEF exportaciones", "", vig("inegi/conjunto_de_datos_eef_csv.zip"), "URL fija; SHA256"),
@@ -624,7 +888,8 @@ def _hoja_actualizacion(wb):
         c = ws.cell(r, j, h)
         c.font, c.fill = HFONT, HDR
     if BITACORA.exists():
-        bit = pd.read_csv(BITACORA, dtype=str).fillna("").tail(40).iloc[::-1]
+        bit = pd.read_csv(BITACORA, dtype=str).fillna("")
+        bit = bit[bit.tipo != "inicio"].tail(40).iloc[::-1]
         for x in bit.itertuples(index=False):
             r += 1
             for j, v in enumerate((x.fecha, x.tipo, x.fuente, x.detalle), 1):
@@ -668,8 +933,44 @@ def _cetm() -> str:
     return "sectur/" + ediciones.cargar()["cetm"]["url"].rsplit("/", 1)[1]
 
 
+def _nota_municipios(mun) -> tuple[str, str, str, str]:
+    pob = load("pob_mun.csv")
+    sin = mun[~mun.clave_geo.isin(load("marg_pobreza_mun.csv").clave_geo)]
+    nuevos = ", ".join(f"{r.nombre_oficial} ({int(r.clave_geo):05d})" for r in sin.itertuples())
+    sin_pob = ", ".join(r.nombre_oficial for r in mun[~mun.clave_geo.isin(pob.clave_geo)].itertuples())
+    return ("Municipios incluidos",
+            f"El libro trae los {len(mun):,} municipios y demarcaciones del catálogo de INEGI. La columna '{FITCH}' dice Sí en "
+            f"{int(mun.calificado.sum())} (los de la base, que van primero) y No en los otros {int((~mun.calificado).sum()):,}. "
+            "Algunos municipios no calificados tienen celdas vacías.",
+            f"La Clave_GEO y el nombre salen del catálogo de INEGI; los calificados conservan el nombre de la base. {len(sin)} "
+            f"municipios son de creación reciente y varias fuentes todavía no los publican por separado: {nuevos}. CONAPO "
+            f"no trae población de {sin_pob or 'ninguno'}. En municipios con pocos establecimientos INEGI reserva el VACB, y "
+            "entonces el PIBM queda vacío. Nada se estimó.",
+            "inegi/catalogo_municipios_*.json (servicio web del Catálogo Único de Claves). Checks 'Claves' de la validación.")
+
+
+def _nota_imss(mun) -> tuple[str, str, str, str]:
+    d, ctl = load("imss_mun.csv"), load("imss_control.csv")
+    if d is None or ctl is None:
+        return ("Empleo y salario (IMSS)", "La pestaña está vacía: no se descargaron los archivos del IMSS.",
+                "Vuelve a correr actualizar.py.", "")
+    y = int(d.anio.max())
+    c, cd = ctl[ctl.anio == y], ctl[(ctl.anio == y) & (ctl.cve_entidad == 9)].puestos.sum()
+    return ("Empleo y salario (IMSS)",
+            f"Puestos y salario al 31 de diciembre de cada año, de {int(d.anio.min())} a {y}. En diciembre de {y} hay "
+            f"{int(c.puestos.sum()):,} puestos en el país con salario promedio de {_f(c.masa.sum() / c.con_salario.sum(), 2)} pesos "
+            f"diarios. Las 16 demarcaciones de la Ciudad de México quedan vacías ({int(cd):,} puestos).",
+            "Puestos = suma de 'ta'; salario = suma de 'masa_sal_ta' / suma de 'ta_sal' (salario base de cotización diario). El "
+            "archivo no trae la alcaldía en la Ciudad de México. El IMSS usa claves propias de municipio, a veces varias por "
+            "municipio, que se suman. Los municipios sin renglones en el archivo quedan vacíos, no en cero.",
+            "imss/asg-AAAA-12-31.csv.gz (datos.imss.gob.mx); claves en imss/diccionario_de_datos_1.xlsx. Checks 'IMSS'.")
+
+
 def notas_localai(mun) -> list[tuple[str, str, str, str]]:
-    il = load("ilmm_mun.csv").pivot(index="clave_geo", columns="anio")
+    todos, mun = mun, mun[mun.calificado]         # las notas por municipio son de los calificados
+    cal = set(mun.clave_geo)
+    il = load("ilmm_mun.csv")
+    il = il[il.clave_geo.isin(cal)].pivot(index="clave_geo", columns="anio")
     nom = mun.set_index("clave_geo").municipio.str.replace(r",? ?Municipio [dD]e", "", regex=True).str.strip()
     di = (il[("tasa_informalidad", 2025)] - il[("tasa_informalidad", 2024)]).dropna()
     big = di[di.abs() > 10].sort_values(key=abs, ascending=False)
@@ -692,9 +993,15 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
     cetm = _cetm()
     rm = load("remesas.csv")
     rm = rm[rm.nivel == "mun"].set_index(["clave", "anio"]).remesas_usd_mill
+    varios = load("turismo.csv")
+    varios = varios[(varios.nivel == "sin_asignar") & varios.nombre.isin(CENTROS_VARIOS) & varios.llegada_turistas.notna()]
+    varios = ", ".join(sorted(varios.nombre.unique()))
     return [
+        _nota_municipios(todos),
+        _nota_imss(todos),
+        _nota_geo_mun(todos),
         ("Desocupación e informalidad municipal (ILMM)",
-         f"{len(big)} municipios cambian más de 10 puntos de informalidad entre 2024 y 2025: {li}. "
+         f"{len(big)} municipios calificados cambian más de 10 puntos de informalidad entre 2024 y 2025: {li}. "
          f"En desocupación, {len(bigd)} cambia más de 3 puntos: {ld}.",
          "El ILMM de INEGI es una estimación para áreas pequeñas: combina la ENOE con un modelo estadístico y en "
          "municipios chicos tiene márgenes de error amplios. Cada columna es la edición del 1er trimestre de su año "
@@ -703,7 +1010,7 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
          "conjunto_de_datos_ilmm_2024_1t y _2025_1t (data/raw/inegi); fila y columna de cada celda en lineage.csv. "
          "Las filas estatales del ILMM (mun = 0) son iguales a la TIL1 de la ENOE del mismo trimestre."),
         ("PIBM per cápita muy alto",
-         f"Los más altos de 2025: {tops}. La mediana de los 89 municipios es {_f(pc[2025].median(), 0)} pesos.",
+         f"Los más altos de 2025: {tops}. La mediana de los {len(mun)} calificados es {_f(pc[2025].median(), 0)} pesos.",
          "Es efecto del método (PIBM = %VACB × PIBE): el Censo Económico registra el valor agregado donde está el "
          "establecimiento que lo reporta, y los corporativos, las oficinas centrales y las plantas grandes concentran "
          "valor de operaciones que ocurren en otros municipios. Con poca población residente, el cociente se dispara. "
@@ -721,15 +1028,18 @@ def notas_localai(mun) -> list[tuple[str, str, str, str]]:
          "determinación, días hábiles); los promedios difieren un poco. La serie elegida mueve el PIBM en dólares y Remesas/PIBM.",
          "banxico/SF60653_*.json; promedio simple de todos los días del año."),
         ("Remesas municipales",
-         f"Cambian entre consultas; en esta, Acolman 2025 = {_f(rm[(15002, 2025)], 2)}. Bacalar queda vacío.",
+         f"Cambian entre consultas; en esta, Acolman 2025 = {_f(rm[(15002, 2025)], 2)}. Bacalar y otros municipios de creación "
+         "reciente quedan vacíos.",
          "Banxico revisa cada trimestre las remesas (las remesas directas se ajustan con la estadística final de INEGI). "
-         "Bacalar no tiene serie en el cuadro CE166 de Banxico; "
-         "se deja vacío y no en cero.",
-         "banxico/CE166_mun89_*.json."),
+         "Esos municipios no tienen serie en el cuadro CE166 de Banxico; "
+         "se dejan vacíos y no en cero.",
+         "banxico/CE166_mun_*.json."),
         ("Turismo por municipio",
          "Corregidora y Apodaca quedan vacíos.",
          "Un centro turístico de DataTur se asigna solo al municipio donde está. Los municipios que no son centro "
-         "quedan vacíos, no en cero. DataTur revisa el año anterior en cada compendio.",
+         "quedan vacíos, no en cero. DataTur revisa el año anterior en cada compendio. Los centros que abarcan varios "
+         f"municipios no se reparten y no aparecen: {varios}. Tampoco {', '.join(CENTROS_AMBIGUOS)}, porque el compendio no "
+         "dice en qué estado está.",
          f"{cetm}, 5_1.xlsx."),
         _nota_rezago_eic(),
     ]
@@ -772,6 +1082,7 @@ def notas_regionai() -> list[tuple[str, str, str, str]]:
          f"{_f((ied[(15, 2025)] / ied[(15, 2024)] - 1) * 100)} %.",
          f"{_se('ied_ac')} (actualizada) y {_se('ied_or')} (original), hoja 'EF por Tipo de Inversión', 4o trimestre "
          "acumulado."),
+        _nota_geo_ent(),
         ("Población: CONAPO",
          f"Nacional 2024 = {_f(pe[(0, 2024)], 0)}; 2015 = "
          f"{_f(pe[(0, 2015)], 0)}.",
@@ -787,6 +1098,12 @@ def notas_regionai() -> list[tuple[str, str, str, str]]:
          "INEGI revisa el año anterior en cada publicación del PIBE (el tabulado marca con R los años revisados y con P los "
          "preliminares).",
          "inegi/tabulados_PIBE.zip (PIBE_2.xlsx)."),
+        ("ITAEE",
+         f"Crecimiento trimestral de la actividad económica por entidad ({_itaee_ultimo()}).",
+         "Es el indicador de corto plazo de INEGI: sale cada trimestre, antes que el PIBE. El crecimiento anual de los dos es parecido "
+         "pero no idéntico, y difiere más en el año más reciente. Se usan las series originales, no las "
+         "desestacionalizadas. El acumulado del año en curso compara los mismos trimestres del año anterior.",
+         "inegi/tabulados_ITAEE.zip (serie detallada, total de la economía). Checks 'ITAEE' de la validación."),
         ("Desocupación e informalidad estatales",
          "Promedio anual de los trimestres de la ENOE. 2020 usa 3 trimestres.",
          "La ENOE no se levantó en el 2T de 2020 (pandemia). La desocupación es PD/PEA de BISE; la informalidad es la "

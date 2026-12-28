@@ -11,6 +11,9 @@ estas otras publican un archivo nuevo con otro nombre, así que hay que descubri
     'Página no encontrada', así que la prueba es leer los primeros bytes: 'PK' = ZIP publicado.
   - INEGI, ILMM: .../ilmm/datosabiertos/conjunto_de_datos_ilmm_AAAA_1t_csv.zip, una edición por año (1er trimestre).
   - SECTUR DataTur, Compendio Estadístico: .../Documentoscompartidos/compendio/CETMAAAA.zip, uno por año.
+  - IMSS, asegurados y puestos de trabajo: IMSS_PAGINA + AAAA enlaza un CSV por mes; se toma asg-AAAA-12-31.csv (diciembre).
+    Se busca cuando el año ya terminó. robots.txt del sitio pide 10 segundos entre peticiones y no usar su API (se lee la
+    página). Verificado el 2026-12-28.
   - INEGI, Pobreza multidimensional por entidad: .../desarrollosocial/pm/tabulados/pm_ef_AAAA.xlsx (bienal).
 
 El resultado se guarda en data/ediciones.json. DEFAULT es solo el punto de partida de la búsqueda (direcciones, no datos).
@@ -29,6 +32,8 @@ SE_IED_PAGINA = "https://www.gob.mx/se/acciones-y-programas/competitividad-y-nor
 ENOE_BASE = "https://www.inegi.org.mx/contenidos/programas/enoe/15ymas/microdatos/"
 ILMM_BASE = "https://www.inegi.org.mx/contenidos/programas/ilmm/datosabiertos/"
 CETM_BASE = "https://www.datatur.sectur.gob.mx/Documentoscompartidos/compendio/"
+IMSS_PAGINA = "https://datos.imss.gob.mx/dataset/asg-"
+IMSS_ESPERA = 10         # segundos entre peticiones que pide robots.txt
 PM_BASE = "https://www.inegi.org.mx/contenidos/desarrollosocial/pm/tabulados/"
 
 # Punto de partida de la búsqueda: ediciones verificadas el 2026-12-09.
@@ -40,6 +45,7 @@ DEFAULT = {
     "enoe": {"anio": 2026, "trim": 3, "url": ENOE_BASE + "enoe_2026_trim3_csv.zip"},
     "ilmm": {"2024": ILMM_BASE + "conjunto_de_datos_ilmm_2024_1t_csv.zip",
              "2025": ILMM_BASE + "conjunto_de_datos_ilmm_2025_1t_csv.zip"},
+    "imss": {},              # año -> URL del CSV de diciembre
     "cetm": {"anio": 2025, "url": CETM_BASE + "CETM2025.zip"},
     "pm": {"anio": 2024, "url": PM_BASE + "pm_ef_2024.xlsx"},
 }
@@ -109,6 +115,26 @@ def ied_pagina() -> dict:
     return out
 
 
+def imss_diciembre(anio: int) -> str | None:
+    """URL del CSV de diciembre de ese año, o None si el IMSS todavía no lo publica."""
+    import time
+
+    import requests
+
+    from .common import fetch
+
+    url = f"{IMSS_PAGINA}{anio}"
+    time.sleep(IMSS_ESPERA)
+    r = requests.get(url, headers=UA, timeout=60)
+    if r.status_code == 404:             # la página del año todavía no existe
+        return None
+    t = r.text if r.ok else fetch(url).decode("utf-8", errors="replace")
+    ligas = sorted(set(re.findall(rf'https?://[^"\s]*/asg-{anio}-12-31\.csv', t)))
+    if not ligas and not re.search(rf"asg-{anio}-\d\d-\d\d\.csv", t):
+        raise RuntimeError(f"IMSS: {url} ya no enlaza archivos asg-{anio}-MM-DD.csv; revisar la página")
+    return ligas[0] if ligas else None
+
+
 def descubrir(anios_local: list[int]) -> tuple[dict, list[str], list[str]]:
     """Consulta los sitios oficiales y devuelve (ediciones vigentes, novedades, errores). Cada fuente se revisa por
     separado: si un sitio no contesta, se reporta y las demás se revisan igual (su edición anterior se conserva)."""
@@ -148,6 +174,16 @@ def descubrir(anios_local: list[int]) -> tuple[dict, list[str], list[str]]:
             d["cetm"] = {"anio": y, "url": f"{CETM_BASE}CETM{y}.zip"}
             nov.append(f"SECTUR DataTur: Compendio Estadístico {y} publicado")
 
+    def imss():
+        from .common import load_config
+
+        for y in range(load_config()["nacional"]["imss_desde"], datetime.now().year):       # solo años terminados
+            if str(y) not in d["imss"]:
+                u = imss_diciembre(y)
+                if u:
+                    d["imss"][str(y)] = u
+                    nov.append(f"IMSS: puestos y salario de diciembre de {y} publicados")
+
     def pm():
         y = prev["pm"]["anio"]
         for z in (y + 1, y + 2):
@@ -155,7 +191,7 @@ def descubrir(anios_local: list[int]) -> tuple[dict, list[str], list[str]]:
                 d["pm"] = {"anio": z, "url": f"{PM_BASE}pm_ef_{z}.xlsx"}
                 nov.append(f"INEGI Pobreza multidimensional: tabulado por entidad {z} publicado")
 
-    for nombre, fn in (("SE IED", ied), ("ENOE", enoe), ("ILMM", ilmm), ("DataTur", cetm), ("Pobreza", pm)):
+    for nombre, fn in (("SE IED", ied), ("ENOE", enoe), ("ILMM", ilmm), ("DataTur", cetm), ("IMSS", imss), ("Pobreza", pm)):
         try:
             fn()
         except Exception as e:
