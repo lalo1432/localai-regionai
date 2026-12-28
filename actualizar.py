@@ -1,8 +1,9 @@
-"""Actualiza LocalAI_DB (89 municipios) y RegionAI_DB (32 entidades + Nacional) con las fuentes oficiales.
+"""Actualiza LocalAI_DB (todos los municipios de INEGI) y RegionAI_DB (32 entidades + Nacional) con las fuentes oficiales.
 
 CÓMO USARLO
   - En IDLE: File > Open > actualizar.py y luego Run > Run Module (F5).
   - Con doble clic: ACTUALIZAR.bat (abre una ventana negra y al final pide una tecla).
+  - Con un botón en Excel: ver boton_excel.bas y el README.
   - Todos los días en automático: corre una vez programar_tarea.py (crea una tarea de Windows).
 
 QUÉ HACE
@@ -90,10 +91,14 @@ def main(argv=None) -> int:
         return 2
     _red_corporativa()
     sys.path.insert(0, str(AQUI / "src"))
-    from localai.actualizacion import actualizar
+    from localai.actualizacion import NoSePuede, actualizar
 
     print(f"Actualización LocalAI/RegionAI · {datetime.now():%Y-%m-%d %H:%M} · modo {a.modo}")
-    res = actualizar(a.modo, avance=lambda s: print(s, flush=True))
+    try:
+        res = actualizar(a.modo, avance=lambda s: print(s, flush=True))
+    except NoSePuede as e:
+        print("\nNO SE ACTUALIZÓ.", e)
+        return 3
     rev = res["revision"]
     print()
     if rev["novedades"]:
@@ -106,6 +111,13 @@ def main(argv=None) -> int:
         print("  ! No se pudo revisar:", e)
     if res["armado"]:
         print("\nLibros rearmados y validados:")
+        from localai.geografia import NUEVOS, leer_nuevos
+        try:
+            faltan = [c for c, x in leer_nuevos().items() if x["problema"]]
+        except Exception:                      # abierto en Excel: el aviso sale en la siguiente corrida
+            faltan = []
+        if faltan:
+            print(f"  ! Hay {len(faltan)} municipios nuevos por rellenar en {NUEVOS.name}. Llénalos ahí y vuelve a correr.")
         for k, v in res["armado"]["cuentas"].items():
             print(f"  {k}: OK {v['OK']} · ALERTA {v['ALERTA']} · FALLA {v['FALLA']}  ->  {v['reporte']}")
         for e in res["armado"]["errores"]:

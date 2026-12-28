@@ -82,6 +82,8 @@ tolerancias:
 # Decisiones: la lista son exactamente estos 89 municipios; IED por entidad de la Secretaría de
 # Economía se acepta como fuente oficial; RegionAI con años 2015-2025 en columnas.
 nacional:
+  turismo_desde: 2020                     # Geografía y Turismo: primer año; el último es el del Compendio vigente
+  imss_desde: 2016                        # Empleo Salario: diciembre de cada año, de este al último publicado
   anios_regionai: [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
   anios_local: [2024, 2025]                # indicadores con columna 2024 y 2025 en LocalAI
   # Tipo de cambio de LocalAI nacional y RegionAI. SF60653 = FIX por fecha de liquidación (todos los días naturales);

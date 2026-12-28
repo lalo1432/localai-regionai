@@ -1,4 +1,4 @@
-"""Arma y valida LocalAI nacional (89 municipios, 2024 y 2025) y RegionAI (33 filas, 2015-2025).
+"""Arma y valida LocalAI nacional (todos los municipios, 2024 y 2025) y RegionAI (33 filas, 2015-2025).
 
     python run_nacional.py               # procesa las fuentes de nacional.py, arma y valida
     python run_nacional.py --solo-armar  # arma y valida con lo que haya en data/processed/nacional

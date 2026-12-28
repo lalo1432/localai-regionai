@@ -1,2 +1,4 @@
 # El .bat conserva su CRLF de Windows
 *.bat -text
+# El módulo de VBA también (el editor de Excel lo espera así)
+*.bas -text

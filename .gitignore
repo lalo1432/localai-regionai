@@ -12,6 +12,12 @@ output/
 data/processed/
 data/ediciones.json
 data/bitacora_actualizacion.csv
+data/en_uso.lock
+data/publicado.json
+publicar.txt
+municipios_nuevos.xlsx
+*.xlsm
+~$*
 data/raw/
 
 .venv/

@@ -14,3 +14,8 @@ _Explicaciones generales: se insertan en cada corrida. Las cifras vigentes está
    año. El libro usa las actualizadas, que son las comparables entre años.
 5. **Precisión de la EIC 2025.** Algunos porcentajes muy pequeños (doctorado) tienen precisión moderada según INEGI
    (coeficiente de variación de 15 a 30 %). Van marcados con color en la pestaña.
+6. **Estados con municipios confidenciales en el censo.** INEGI reserva el VACB de unos pocos municipios, así que la suma de
+   municipios no llega al total estatal. El total estatal es el publicado y no se ve afectado.
+7. **ITAEE y PIBE con crecimientos distintos.** El ITAEE es un indicador trimestral de coyuntura y el PIBE es el cálculo anual.
+   La diferencia pasa de un punto en pocos casos, casi todos del año más reciente. Los dos son los publicados.
+8. **Municipios nuevos por rellenar.** Se refiere a LocalAI: se llenan en `municipios_nuevos.xlsx`.
